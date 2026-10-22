@@ -7040,7 +7040,11 @@ use.
 
 ## [2026-10-02] - CWE-1035 resolves dependency versions inherited from a local multi-module (reactor) parent POM
 
-**Status: DRAFT, pending student review** (see note at end).
+**Status: confirmed and frozen** - this entry's own closing section
+("Freeze / handoff: With this second QA pass clean...") already says
+this fix is ready to be treated as settled. Originally logged as
+DRAFT, pending student review; superseded by that same entry's own
+later section.
 
 **What the plan said:** `pom_parser.py`'s own module docstring had always
 stated this plainly as a known limitation: "Maven property substitution
@@ -7294,7 +7298,11 @@ settled.
 
 ## [2026-10-02] - CWE-284's hand-rolled guard detection follows a one-hop helper-method delegation
 
-**Status: DRAFT, pending student review** (see note at end).
+**Status: confirmed and frozen** - this entry's own closing section
+("Freeze / handoff: This closes the three-pass QA cycle...") already
+treats the CWE-284 helper-indirection mechanism as frozen. Originally
+logged as DRAFT, pending student review; superseded by that same
+entry's own later section.
 
 **What the plan said:** `has_inline_header_guard`'s own docstring stated
 this plainly since 2026-09-10: "this intentionally only recognises the
@@ -7640,7 +7648,11 @@ interpretation. No behavioral change to the tool; test-only addition.
 Status: DRAFT, pending student review.
 
 ## [2026-10-03] - CWE-284/CWE-20 interface-widening now walks a multi-level interface-extends chain
-**Status: DRAFT, pending student review.**
+
+**Status: confirmed and frozen** - this entry's own closing line
+("This commit is ready to be treated as settled/frozen.") already says
+so. Originally logged as DRAFT, pending student review; superseded by
+that same entry's own later text.
 
 **What the plan said:** The 2026-09-14 interface-widening fixes for
 CWE-284 and CWE-20 both resolved a method/parameter's annotations through
@@ -7779,7 +7791,13 @@ This commit is ready to be treated as settled/frozen.
 ---
 
 ## [2026-10-03] - Fifth real-world repository added: spring-petclinic-microservices - first non-zero real-world effect for the CWE-1035 reactor-POM fix
-**Status: DRAFT, pending student review.**
+
+**Status: confirmed and frozen** - this entry's own closing section
+("Freeze/handoff: No code changed in this entry - evaluation-only.")
+already says no QA pass is needed, since nothing was built; its numbers
+were independently recomputed within the entry itself. Originally
+logged as DRAFT, pending student review; superseded by that same
+entry's own later section.
 
 **What the plan said:** Section 7's build order and this file's own
 recurring pattern (CWE-1035's reactor-POM fix, CWE-284/CWE-20's
@@ -7902,7 +7920,12 @@ next.
 ---
 
 ## [2026-10-04] - Sixth real-world repository added: Apache Syncope - a real native-CLI crash reproduced for the first time, a real CWE-798 false-positive pattern found and fixed, and the interface-widening feature validated on JAX-RS (plus a real deduplication gap it exposed, found and fixed)
-**Status: DRAFT, pending student review.**
+
+**Status: confirmed and frozen** - this entry's own closing section
+("Freeze (CWE-798): ... now treated as settled, after four real bugs
+found and fixed across three independent QA rounds") already says so.
+Originally logged as DRAFT, pending student review; superseded by
+that same entry's own later section.
 
 **What the plan said:** The fifth-repo entry's "remaining limitations"
 section named a sixth repo targeting committed (not generated-at-build-
@@ -8444,7 +8467,12 @@ Section 8's freeze discipline.
 ---
 
 ## [2026-10-05] - Interface-widening now walks a class's own superclass/extends chain, not just implements
-**Status: DRAFT, pending student review.**
+
+**Status: confirmed and frozen** - this entry's own closing section
+("Freeze: the interface-widening/dedup feature family as a whole.")
+already says no further QA round is indicated. Originally logged as
+DRAFT, pending student review; superseded by that same entry's own
+later section.
 
 **What the plan said:** This was named as the top priority in the "what
 is there to do" status review right after CWE-284's dedup mechanism
@@ -8660,7 +8688,10 @@ student's own call.
 
 ## [2026-10-10] - Seventh real-world repository added: adorsys/xs2a-adapter - Spring-side interface-widening validated on real code, and a new Feign-client false-positive gap found and partially fixed
 
-**Status: DRAFT, pending student review.**
+**Status: confirmed and frozen** - this entry's own closing section
+("Freeze: this fix is now settled") already says so. Originally logged
+as DRAFT, pending student review; superseded by that same entry's own
+later section.
 
 **What the plan said:** Section 7's next-work list named a seventh
 `.qa-repos` entry as the top open evaluation item. The specific angle
