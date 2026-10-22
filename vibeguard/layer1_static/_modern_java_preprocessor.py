@@ -976,14 +976,19 @@ def _parse_type_pattern_arms(
 
     Returns ``None`` (bail on the whole switch) if any arm isn't one of
     the understood shapes, or if a ``default``/``null, default`` arm
-    appears anywhere but last. Advances its own cursor past each arm's
-    full span (not a blind ``finditer`` over the whole range) - a bare
-    ``default`` keyword occurring *inside* an already-classified
-    ``case null, default ->`` label must never be found again as if it
-    were a second, separate arm. Each arm's own ``case``/``default``
-    keyword start is kept (not just where its ``->`` ends) so the
-    caller can preserve the exact source text *between* one arm and
-    the next, rather than only each arm's body.
+    appears anywhere but last, or if *every* arm is ``default``/``null,
+    default`` (no type/``null`` arm at all - independent QA review,
+    IMPLEMENTATION_LOG.md 2026-10-22, found this produced a dangling
+    ``else`` with no preceding ``if``: safe, since it still fails to
+    parse and falls through to Tree-sitter, but an avoidable fallback
+    for a shape this rewrite can simply decline instead). Advances its
+    own cursor past each arm's full span (not a blind ``finditer`` over
+    the whole range) - a bare ``default`` keyword occurring *inside* an
+    already-classified ``case null, default ->`` label must never be
+    found again as if it were a second, separate arm. Each arm's own
+    ``case``/``default`` keyword start is kept (not just where its
+    ``->`` ends) so the caller can preserve the exact source text
+    *between* one arm and the next, rather than only each arm's body.
     """
     arms: list[tuple[str, str | None, str | None, int, int, int]] = []
     cursor = body_start
@@ -1006,6 +1011,8 @@ def _parse_type_pattern_arms(
     for non_final_arm in arms[:-1]:
         if non_final_arm[0] == "else":
             return None
+    if all(arm[0] == "else" for arm in arms):
+        return None
     return arms
 
 

@@ -11905,3 +11905,68 @@ blocking item for the student to decide on: fix now as a small
 follow-up, or log as a standing known limitation and move on - not
 addressed in this entry either way, left for the student's explicit
 call per Section 11's "ask before logging/acting" practice.
+
+## [2026-10-22] - Fixed the default-only-arm finding from the second QA review
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** The previous entry's second independent review
+found that a type-pattern switch whose only arm is a bare `default`
+(or `null, default`) - no type/`null` arm at all - gets rewritten to a
+dangling `else` with no preceding `if`. Confirmed safe (still fails to
+parse, falls through to Tree-sitter) but avoidable, and left open for
+the student to choose fix-now vs. document-as-limitation. The student
+chose fix-now.
+
+**What we actually did / found:** Reproduced the exact failure
+directly first, not assumed: `switch (a) { default -> ...; }` rewrote
+to `else System.out.println(0);`, which `javalang` correctly rejects
+("Expected expression", at the stray `else`). Fixed
+`_parse_type_pattern_arms` with one additional check after the
+existing "no `else` arm before the last position" check: `if all(arm[0]
+== "else" for arm in arms): return None` - bailing (leaving the whole
+switch untouched) whenever every classified arm is an "else"-kind arm
+(a bare `default` or `null, default`), which by construction can only
+happen when there is exactly one arm total, since the pre-existing
+check already guarantees at most one "else" arm and only ever as the
+last one.
+
+**Why:** Confirmed directly that both affected shapes (`default`
+alone, and `null, default` alone) are now left fully untouched
+(`rewritten == source`) rather than producing invalid output, while a
+normal switch with at least one genuine type-pattern arm alongside
+`default` still rewrites exactly as before - not a narrowing of the
+feature for the dominant real-world shape, only the genuinely-
+unsupported zero-type-arm edge case.
+
+**Tests/adversarial checks run:** 2 new tests in `tests/
+test_modern_java_preprocessor.py`:
+`test_type_pattern_switch_with_only_a_bare_default_arm_is_left_untouched`
+(asserts both the no-op and that the original source independently
+still fails to parse on its own, the same two-sided check this
+investigation has used throughout) and
+`test_type_pattern_switch_with_only_a_null_default_arm_is_left_untouched`
+for the combined label. Full suite: 576 passed (574 + 2). All four
+gates clean: `black --check`, `ruff check`, `mypy`, `git diff --check`.
+Re-verified both real files this rewrite touches
+(`DefaultNotificationManager.java`, `AbstractAnyMatchDAO.java`, both
+of which have at least one genuine type-pattern arm, so neither was
+ever affected by this specific gap) still parse correctly end-to-end.
+
+**What limitations remain:** None identified for this specific finding.
+
+**Effect on thesis chapters:** Closes the loop on the second
+independent review's one new finding in the same session it was
+raised - consistent with this investigation's established practice of
+treating a QA finding as something to resolve or explicitly defer,
+never silently drop.
+
+**Freeze/handoff:** This small fix has not itself been independently
+re-reviewed. Given its narrow scope (one additional boolean condition,
+two new tests, zero change to any already-reviewed code path), and
+that both prior independent reviews already confirmed everything else
+in `desugar_type_pattern_switch_statements` and the surrounding seven-
+fix investigation, recommend the student treat this as low-risk enough
+to mark the whole investigation frozen without a third review round -
+but that is the student's call to make, not asserted unilaterally
+here.

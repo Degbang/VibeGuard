@@ -911,6 +911,45 @@ def test_type_pattern_switch_default_not_last_is_left_untouched() -> None:
     assert rewritten == source
 
 
+def test_type_pattern_switch_with_only_a_bare_default_arm_is_left_untouched() -> None:
+    """A switch with *zero* type/``null`` arms - only a bare ``default``
+    - has no ``if`` for the generated ``else`` to attach to. Independent
+    QA review (IMPLEMENTATION_LOG.md 2026-10-22) found this previously
+    produced a dangling ``else`` with no preceding ``if``: safe (still
+    failed to parse, fell through to Tree-sitter) but an avoidable
+    fallback this rewrite can simply decline up front instead."""
+    source = (
+        "class X {\n"
+        "    void f(Object a) {\n"
+        "        switch (a) {\n"
+        "            default -> System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_type_pattern_switch_statements(source)
+
+    assert rewritten == source
+    with pytest.raises(javalang.parser.JavaSyntaxError):
+        javalang.parse.parse(source)
+
+
+def test_type_pattern_switch_with_only_a_null_default_arm_is_left_untouched() -> None:
+    """Same exclusion, for the combined ``null, default`` label alone."""
+    source = (
+        "class X {\n"
+        "    void f(Object a) {\n"
+        "        switch (a) {\n"
+        "            case null, default -> System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_type_pattern_switch_statements(source)
+
+    assert rewritten == source
+
+
 def test_type_pattern_switch_used_as_an_expression_is_left_untouched() -> None:
     """A switch used as a *value* (here, an assignment RHS) is detected
     and skipped outright - defense in depth on top of the separately-
