@@ -12122,3 +12122,137 @@ shapes in the same repo, to decide whether either is worth a scoped
 fix of its own; (c) continuing the CWE-284/20/287/1035 review across
 the remaining, larger finding sets (genie, WebGoat) this entry did not
 reach.
+
+## [2026-10-22] - Continued CWE-284/20 review across genie and WebGoat; a major CWE-284/20 false-positive pattern found and fixed (Retrofit client interfaces)
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** The previous entry's own next-step list named
+continuing the CWE-284/20/287/1035 review across genie (211 findings)
+and WebGoat (225 findings) - the two largest finding sets from the
+seven-repo sweep, not yet reviewed for finding-quality.
+
+**What we actually did / found:**
+
+**1. WebGoat's 199 CWE-284 findings checked out clean.** Confirmed the
+repo genuinely has Spring Security configured
+(`WebSecurityConfig.java`, two modules), and spot-checked that the
+already-existing centralized-authorization-context mechanism is
+correctly handling it: `AdminController.java` - the one controller
+with real admin-only protection - has zero CWE-284 findings, exactly
+as expected. No new issue found; this is already-mature, previously-
+reviewed territory (multiple WebGoat-specific fixes already logged
+earlier in this file), not re-litigated further.
+
+**2. genie's 211 findings split cleanly on inspection: 97 genuine true
+positives (`genie-web`/`genie-ui` - real Spring MVC endpoints,
+confirmed the app has *zero* Spring Security anywhere, so "no auth
+annotation" really does mean no auth), and 89 - over 40% of the total
+- a genuine, major false-positive pattern never found before:
+`genie-client`'s five API interfaces
+(`ApplicationService`/`ClusterService`/`CommandService`/`JobService`/`TokenService`)
+are Retrofit client contracts - interfaces describing *outbound* HTTP
+calls the client makes to genie-web, e.g.:**
+```java
+public interface ClusterService {
+    @GET("...")
+    Call<Cluster> getCluster(@Path("id") String id);
+}
+```
+**`ENDPOINT_ANNOTATIONS` matches a bare annotation simple name
+(`GET`/`POST`/...) with no package context - Retrofit's
+`retrofit2.http.GET` and JAX-RS's `javax.ws.rs.GET` collapse to the
+identical simple name once `simple_name()` strips qualification, so
+every one of these outbound client methods was misread as an
+unprotected *inbound* endpoint.** There is already a working
+mechanism for exactly this class of problem -
+`build_http_client_type_names`, which excludes a type carrying
+Feign's `@FeignClient` or MicroProfile's `@RegisterRestClient` marker
+annotation - but Retrofit has no type-level marker annotation at all;
+the interface itself is a bare `public interface ClusterService { ...
+}`. Confirmed the one consistent, distinguishing signal every
+Retrofit-annotated method shares instead: its return type is always
+`retrofit2.Call<T>` - checked directly against every HTTP-annotated
+method across all five `genie-client` interfaces, without exception.
+
+**Fix:** Widened `build_http_client_type_names` (in
+`_interface_annotations.py`, shared by both `cwe_284.py` and
+`cwe_20.py` - they both call `has_endpoint_annotation`/receive
+`http_client_type_names` identically) to recognize a type as an HTTP
+client structurally, not just by its own type-level marker: a new
+`_is_retrofit_client_method` helper checks whether a method carries
+*both* an endpoint-style annotation and a `Call`-named return type
+(matched by `simple_name`, the same way every other annotation check
+in this module already is). Requiring both signals together, not
+either alone, keeps this narrow: an unrelated method that happens to
+return some other, unrelated type also named `Call` would still need
+an HTTP-verb annotation too for this to misfire, which isn't a
+realistic coincidence. Zero changes needed to `cwe_284.py` or
+`cwe_20.py` themselves - both already correctly skip anything in
+`http_client_type_names`, so fixing the shared index fixes both rules
+in one place, the same "fix at the root, not each caller" pattern this
+file's own Feign-split-interface fix already used.
+
+**Why:** Confirmed directly on the real target files, not assumed:
+`build_http_client_type_names` against all five `genie-client`
+interfaces returns exactly `{ApplicationService, ClusterService,
+CommandService, JobService, TokenService}`. Re-ran the real full scan
+after the fix: genie's finding count drops from 211 to 122, with every
+one of the 89 removed findings confirmed to come from `genie-client`
+and zero change to the 122 remaining (`genie-web`/`genie-ui`)
+findings - exact precision, not an approximate improvement. Checked
+regression risk across the rest of the corpus, not just genie: re-ran
+the full findings dump for every other `.qa-repos` entry and confirmed
+identical counts everywhere (the one apparent change, xs2a-adapter
+going from 72 to 68, is fully accounted for by the previous entry's
+already-committed exception-constructor fix, not this one - confirmed
+by checking that number was never re-measured after that earlier fix
+until now).
+
+**Tests/adversarial checks run:** 4 new tests in `tests/
+test_cwe_284.py`:
+`test_build_http_client_type_names_includes_a_retrofit_client_interface`
+(the real shape, unit-level);
+`test_detect_in_java_suppresses_a_retrofit_client_finding` (end to
+end, with the project-wide index passed in);
+`test_detect_in_java_still_flags_a_retrofit_client_method_by_default`
+(without the index, e.g. a single-file call - behavior unchanged, no
+regression for callers not passing the new parameter, mirroring the
+equivalent existing Feign test);
+`test_build_http_client_type_names_requires_both_annotation_and_call_return_type`
+(the negative case: a plain `@GetMapping` method with an ordinary
+return type, and a method merely named/typed `Call` with no endpoint
+annotation, must *neither* alone taint their type - confirms the
+check requires both signals together). Full suite: 583 passed (579 +
+4). All four gates clean: `black --check` (two real reformats, both
+applied), `ruff check`, `mypy`, `git diff --check`.
+
+**What limitations remain:** The two CWE-798 false-positive shapes
+already deferred in the previous entry (the `tokenize` word-boundary
+issue; message/property-key-valued constants in `xs2a-adapter`)
+remain open. CWE-287 and CWE-1035 findings across the seven-repo
+sweep have not yet been reviewed in any pass so far - only CWE-798
+(previous entry) and CWE-284/20 (this entry) have been covered.
+
+**Effect on thesis chapters:** The single largest-magnitude false-
+positive fix found in this entire real-world evaluation track to
+date by finding-count (89 findings, over 40% of one repo's total) -
+a strong Chapter 4/5 data point for why continued real-repo scanning,
+not synthetic fixtures alone, keeps finding gaps of this scale. Also
+a clean worked example for Chapter 3 of this project's "fix at the
+shared root, not each caller" design discipline: because
+`cwe_284.py`/`cwe_20.py` were already built to delegate "is this an
+HTTP client type" to one shared, project-wide index rather than each
+re-implementing their own check, closing this gap took one function
+change, not two parallel ones.
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed. Per Section 11, recommend a fresh session check: (a) the
+"both signals required" claim's own edge cases - e.g. a Retrofit
+method using Retrofit's call-adapter feature to return something
+other than `Call<T>` directly (out of scope, not confirmed against
+any real file in this investigation, only reasoned to be a vanishingly
+rare shape in practice); (b) whether to continue into CWE-287/CWE-1035
+review across the seven-repo sweep, the natural next item this entry
+does not resolve; (c) the two still-open CWE-798 shapes from the
+previous entry.

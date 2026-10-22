@@ -75,7 +75,12 @@ Found necessary scanning adorsys/xs2a-adapter: a Feign client is often
 an empty marker interface extending a separate, unannotated base
 interface that declares the real endpoint-looking methods one hop
 away, invisible to a check that only inspects a method's own
-immediately-enclosing type.
+immediately-enclosing type. Widened again scanning Netflix/genie
+(IMPLEMENTATION_LOG.md 2026-10-22): a Retrofit client interface has no
+type-level marker annotation at all, so it's recognized structurally
+instead - any method with both an endpoint-style annotation and a
+``retrofit2.Call<T>`` return type taints its enclosing type the same
+way a ``@FeignClient``/``@RegisterRestClient`` marker does.
 """
 
 from __future__ import annotations
@@ -85,8 +90,8 @@ from typing import TypeAlias
 
 import javalang
 
-from vibeguard.layer1_static.ast_parser import ParsedClass, ParsedFile
-from vibeguard.layer1_static.rules._endpoint_annotations import simple_name
+from vibeguard.layer1_static.ast_parser import ParsedClass, ParsedFile, ParsedMethod
+from vibeguard.layer1_static.rules._endpoint_annotations import ENDPOINT_ANNOTATIONS, simple_name
 
 InterfaceMethodAnnotations = Mapping[tuple[str, str], tuple[str, ...]]
 InterfaceParameterAnnotations = Mapping[tuple[str, str, int], tuple[str, ...]]
@@ -111,6 +116,36 @@ _HTTP_CLIENT_TYPE_ANNOTATIONS = frozenset(
 )
 
 EMPTY_HTTP_CLIENT_TYPE_NAMES: frozenset[str] = frozenset()
+
+# Retrofit (a popular Java/Android HTTP client library) reuses the
+# identical JAX-RS/Spring MVC endpoint-annotation vocabulary
+# (@GET/@POST/...) to describe an *outbound* call's shape too - the
+# same ambiguity _HTTP_CLIENT_TYPE_ANNOTATIONS above handles for
+# Feign/MicroProfile - but a Retrofit client interface carries no
+# type-level marker annotation at all, so that check alone misses it.
+# Found scanning Netflix/genie (IMPLEMENTATION_LOG.md 2026-10-22): 89
+# of 211 findings were Retrofit client interfaces in genie-client,
+# misread as unprotected inbound endpoints. The one consistent,
+# distinguishing signal every Retrofit-annotated method shares: its
+# return type is always retrofit2.Call<T> - confirmed directly against
+# every HTTP-annotated method across all 5 of genie-client's API
+# interfaces, without exception.
+_RETROFIT_CLIENT_RETURN_TYPE = "Call"
+
+
+def _is_retrofit_client_method(method: ParsedMethod) -> bool:
+    """Whether a method's own shape looks like a Retrofit client call.
+
+    Requires *both* an endpoint-style annotation and the ``Call``
+    return type, not either alone, so an unrelated method that happens
+    to return some other, unrelated type also named ``Call`` would
+    still need an HTTP-verb annotation too for this to misfire - not a
+    realistic coincidence.
+    """
+    return simple_name(method.return_type) == _RETROFIT_CLIENT_RETURN_TYPE and any(
+        simple_name(a) in ENDPOINT_ANNOTATIONS for a in method.annotations
+    )
+
 
 # Extracted from cwe_284.py once cwe_20.py needed the identical "find this
 # method's nearest enclosing class/interface in a javalang .filter() path"
@@ -459,11 +494,13 @@ def build_http_client_type_names(parsed_files: Iterable[ParsedFile]) -> frozense
     legitimate outbound client contract survived as false positives.
 
     This widens the same way ``build_implementors_index`` does, just in
-    the opposite direction: starting from every marker-annotated type
-    found anywhere in the scan, walk *its own* ancestor closure (see
-    ``_resolve_transitive_interfaces``) and record every ancestor name
-    too, not just the marker type's own name. A base interface reached
-    this way is exactly as safe to treat as "never a real endpoint" as
+    the opposite direction: starting from every marker-annotated *or*
+    structurally-Retrofit-shaped type found anywhere in the scan (see
+    ``_is_retrofit_client_method`` for the latter), walk *its own*
+    ancestor closure (see ``_resolve_transitive_interfaces``) and
+    record every ancestor name too, not just the tainted type's own
+    name. A base interface reached this way is exactly as safe to
+    treat as "never a real endpoint" as
     the marker type itself - nothing in a scan where its only recorded
     ancestor-closure membership comes from a declared Feign/REST-client
     contract gives any evidence it's also deployed as an inbound
@@ -493,8 +530,11 @@ def build_http_client_type_names(parsed_files: Iterable[ParsedFile]) -> frozense
         for parsed_class in parsed_file.classes:
             if parsed_class.name in ambiguous_type_names:
                 continue
-            if not any(
+            is_marked_client_type = any(
                 simple_name(a) in _HTTP_CLIENT_TYPE_ANNOTATIONS for a in parsed_class.annotations
+            )
+            if not is_marked_client_type and not any(
+                _is_retrofit_client_method(m) for m in parsed_class.methods
             ):
                 continue
             tainted.add(parsed_class.name)

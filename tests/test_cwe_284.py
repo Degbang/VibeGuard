@@ -2179,3 +2179,90 @@ def test_detect_in_java_suppresses_a_feign_split_base_interface_tree_sitter(
     )
 
     assert findings == ()
+
+
+# The real shape found scanning Netflix/genie (IMPLEMENTATION_LOG.md
+# 2026-10-22): Retrofit (a popular Java/Android HTTP client library)
+# reuses the identical JAX-RS/Spring MVC endpoint-annotation vocabulary
+# (@GET/@POST/...) to describe an *outbound* call's shape, but unlike
+# Feign/MicroProfile's client marker annotations, a Retrofit client
+# interface carries no type-level marker at all - recognized instead
+# by its methods' consistent shape: an endpoint-style annotation
+# combined with a retrofit2.Call<T> return type. 89 of 211 findings in
+# genie-client were this exact false positive before
+# build_http_client_type_names was widened to catch it structurally.
+def _write_retrofit_client_fixture(tmp_path: Path) -> Path:
+    client_file = tmp_path / "JobService.java"
+    client_file.write_text(
+        "import retrofit2.Call;\n"
+        "import retrofit2.http.GET;\n"
+        "import retrofit2.http.Path;\n"
+        "public interface JobService {\n"
+        '    @GET("/api/v3/jobs/{id}")\n'
+        '    Call<String> getJob(@Path("id") String id);\n'
+        "}\n"
+    )
+    return client_file
+
+
+def test_build_http_client_type_names_includes_a_retrofit_client_interface(
+    tmp_path: Path,
+) -> None:
+    client_file = _write_retrofit_client_fixture(tmp_path)
+    files = (parse_file(client_file),)
+
+    tainted = build_http_client_type_names(files)
+
+    assert tainted == {"JobService"}
+
+
+def test_detect_in_java_suppresses_a_retrofit_client_finding(tmp_path: Path) -> None:
+    """End to end: with the project-wide index passed in, the Retrofit
+    client method's own unprotected-endpoint finding must not fire."""
+    client_file = _write_retrofit_client_fixture(tmp_path)
+    parsed = parse_file(client_file)
+    http_client_type_names = build_http_client_type_names((parsed,))
+
+    findings = detect_in_java(parsed, http_client_type_names=http_client_type_names)
+
+    assert findings == ()
+
+
+def test_detect_in_java_still_flags_a_retrofit_client_method_by_default(
+    tmp_path: Path,
+) -> None:
+    """Without the project-wide index (e.g. a single-file call), behavior
+    is unchanged from before this fix - no regression for any caller
+    that doesn't pass the new parameter."""
+    client_file = _write_retrofit_client_fixture(tmp_path)
+    result = parse_file(client_file)
+
+    findings = detect_in_java(result)
+
+    assert [f.identifier for f in findings] == ["getJob"]
+
+
+def test_build_http_client_type_names_requires_both_annotation_and_call_return_type(
+    tmp_path: Path,
+) -> None:
+    """Neither signal alone is enough - a plain endpoint-annotated method
+    with an ordinary return type, or a method merely named/typed ``Call``
+    with no endpoint annotation, must not taint its type."""
+    (tmp_path / "RealEndpoint.java").write_text(
+        "import org.springframework.web.bind.annotation.GetMapping;\n"
+        "public class RealEndpoint {\n"
+        '    @GetMapping("/jobs")\n'
+        '    String getJobs() { return ""; }\n'
+        "}\n"
+    )
+    (tmp_path / "UnrelatedCallHolder.java").write_text(
+        "public class UnrelatedCallHolder {\n" "    Call getCall() { return null; }\n" "}\n"
+    )
+    files = (
+        parse_file(tmp_path / "RealEndpoint.java"),
+        parse_file(tmp_path / "UnrelatedCallHolder.java"),
+    )
+
+    tainted = build_http_client_type_names(files)
+
+    assert tainted == frozenset()
