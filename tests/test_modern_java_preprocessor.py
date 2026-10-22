@@ -732,6 +732,85 @@ def test_type_pattern_switch_is_rewritten_to_if_else_chain() -> None:
     assert rewritten.count("\n") == source.count("\n")
 
 
+def test_type_pattern_switch_preserves_per_statement_line_numbers() -> None:
+    """Total newline count matching the original (asserted above) is not
+    enough on its own - independent QA review (IMPLEMENTATION_LOG.md
+    2026-10-22) found the previous version collapsed every inter-arm
+    gap (blank lines, the switch header's own trailing newline) and
+    dumped the whole deficit as padding at the very end, so the file's
+    *total* newline count stayed correct while individual statements
+    *inside* the rewritten switch drifted to the wrong line - confirmed
+    on the real target file this rewrite was built for. Each arm's
+    call here must report its own real source line, not a collapsed
+    one."""
+    source = (
+        "class X {\n"
+        "    void f(Object x) {\n"
+        "        switch (x) {\n"
+        "            case Foo f -> handleFoo(f);\n"
+        "            case Bar b -> handleBar(b);\n"
+        "        }\n"
+        "        markerCall();\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = preprocess(source)
+    tree = javalang.parse.parse(rewritten)
+
+    method = tree.types[0].body[0]
+    if_statement = method.body[0]
+    marker_call = method.body[1]
+
+    assert if_statement.then_statement.position.line == 4
+    assert if_statement.else_statement.then_statement.position.line == 5
+    assert marker_call.position.line == 7
+
+
+def test_type_pattern_switch_lets_javalang_report_correct_lines_for_the_real_crashing_file() -> (
+    None
+):
+    """End-to-end proof against the exact file independent QA review used
+    to find the line-drift bug (IMPLEMENTATION_LOG.md 2026-10-22): each
+    ``jexlVars.put(...)`` call across both switches must report its own
+    real source line, not one collapsed toward the switch header."""
+    source = (
+        "class X {\n"  # line 1
+        "    void f(Object any, Object before) {\n"  # 2
+        "        any.ifPresentOrElse(\n"  # 3
+        "            a -> {\n"  # 4
+        "                switch (a) {\n"  # 5
+        "                    case User user ->\n"  # 6
+        '                        jexlVars.put("user", binder.getUserTO(user));\n'  # 7
+        "                    case Group group ->\n"  # 8
+        '                        jexlVars.put("group", binder.getGroupTO(group));\n'  # 9
+        "                    default -> {\n"  # 10
+        "                    }\n"  # 11
+        "                }\n"  # 12
+        "            },\n"  # 13
+        "            () -> {\n"  # 14
+        "                switch (before) {\n"  # 15
+        "                    case UserTO userTO ->\n"  # 16
+        '                        jexlVars.put("user", userTO);\n'  # 17
+        "                    case GroupTO groupTO ->\n"  # 18
+        '                        jexlVars.put("group", groupTO);\n'  # 19
+        "                    case null, default -> {\n"  # 20
+        "                    }\n"  # 21
+        "                }\n"  # 22
+        "            });\n"  # 23
+        "    }\n"  # 24
+        "}\n"  # 25
+    )
+    rewritten = preprocess(source)
+    tree = javalang.parse.parse(rewritten)
+
+    put_call_lines = sorted(
+        node.position.line
+        for _, node in tree.filter(javalang.tree.MethodInvocation)
+        if node.member == "put" and node.position is not None
+    )
+    assert put_call_lines == [7, 9, 17, 19]
+
+
 def test_type_pattern_switch_with_null_and_default_label_is_rewritten() -> None:
     """The second real shape in the same file: ``case null, default ->``
     combined into one trailing label - must not be found twice (the

@@ -11659,3 +11659,159 @@ permanent limitation in the thesis, or whether a future, separately-
 scoped session should attempt it; (d) the fresh full-tree sweep this
 entry did not re-run before being written, which the student should
 expect to see reported directly once it completes.
+
+**Addendum, same day:** the full-tree sweep this entry promised was
+run and reported directly to the student: 7 crash files remained with
+all 7 fixes above in place, and every one of them is now a confirmed
+instance of the already-documented switch-as-expression boundary (6
+files, including one, `SearchClausePanel.java`, not in the original
+8-file list at all - checked and confirmed the same cause, not a new
+unidentified one) or the non-empty-record-body exclusion (1 file,
+`AuthDataAccessor.java`). Zero unexplained crash causes remain in
+Apache Syncope as of this addendum.
+
+## [2026-10-22] - Independent QA review found a real line-number traceability bug in the type-pattern-switch rewrite; fixed
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** Per Section 11's build/QA-separation
+discipline, the five commits covering all seven fixes above
+(5ce2cb8..b3fe198) were handed to a fresh, independent agent session
+with no memory of writing this code, specifically to counter the
+"an agent reviewing its own just-written code tends to go easy on it"
+risk this section names. The reviewer was told to read this file and
+CLAUDE.md in full first, re-run the gates/test suite independently
+rather than trust the commits' own claims, and specifically try to
+re-derive (not just accept) every "safe no-op" safety claim and check
+for interaction bugs between the now seven rewrites sharing one
+`preprocess()` pipeline.
+
+**What we actually did / found:** The review (full report available in
+session transcript) re-ran all four gates and the 572-test suite
+independently and found no discrepancy there. It also tried hard to
+break every explicitly-stated scope exclusion across all seven
+rewrites (mixed array-type/multi-label arms, 3+-label lists containing
+`null`/`default`, multi-dimensional array type-pattern arms, generic
+array constructor references, `instanceof final` combined with
+generics and array dimensions, two of the new rewrites coexisting in
+one file) and found all of them held - confirmed empirically, not
+assumed.
+
+It found exactly one real, concrete bug, independently reproduced on
+the real file: **`desugar_type_pattern_switch_statements`'s own line-
+number traceability**. `_build_if_else_chain` only ever kept each
+arm's body text (`source[body_start:body_end]`) plus freshly-
+synthesized `if`/`else if`/`else` headers - it never captured the text
+*between* one arm's body and the next arm's `case`/`default` keyword
+(blank lines, comments, ordinary whitespace), nor the gap after the
+switch's own header. `_try_rewrite_type_pattern_switch` then computed
+one *global* newline deficit (`original_span.count("\n") -
+replacement.count("\n")`) and dumped it as trailing padding at the
+very end of the replacement. This kept the *file's total* newline
+count correct - which is all the existing test
+(`test_type_pattern_switch_is_rewritten_to_if_else_chain`) checked -
+while every statement *inside* the rewritten switch silently drifted
+to an earlier line, growing with each arm. Confirmed on the exact real
+file this rewrite was built for
+(`DefaultNotificationManager.java`): `jexlVars.put(...)` calls at real
+source lines 352/354/356 were reported by javalang, after
+`preprocess()`, at 351/352/353 - and the second switch's calls at
+364/366/368 were reported at 363/364/365.
+
+This is **not** a violation of the "never produce a successfully-
+parsed-but-structurally-wrong AST" safety invariant every fix in this
+investigation was built around and tested against - program semantics
+stay correct, the rewrite still produces a valid, equivalent if/else
+chain. It is a distinct, separately-required property (CLAUDE.md
+Section 2: file/line traceability from Layer 1 "must be present in
+final output," one of two explicitly-required output properties) that
+nothing in this investigation had specifically tested for beyond the
+file-total newline count.
+
+**Fix:** Reworked `_build_if_else_chain` to reconstruct the switch's
+*entire* original span piece by piece - copying every inter-arm gap
+through verbatim (untouched, including comments/blank lines) and only
+replacing each arm's own `case`/`default`-to-`->` header text with the
+synthesized `if (...)`/`else if (...)`/`else`, padded to match *that
+one header's own* newline count rather than one lump sum at the end.
+`_parse_type_pattern_arms`'s arm tuples now also carry each arm's
+`case`/`default` keyword start (needed to locate the inter-arm gaps),
+a mechanical addition, not a behavior change to the classification
+logic itself. The old global `pad = ...; if pad < 0: return None`
+safety check is replaced with an exact-equality check
+(`original_span.count("\n") != replacement.count("\n")`) as a
+defense-in-depth assertion: by construction the new piecewise rebuild
+should always match exactly, so a mismatch now means something
+unexpected happened and the switch is left untouched (safe no-op)
+rather than risking a silently-wrong line shift.
+
+**Why:** Confirmed directly, not assumed, that the fix resolves the
+exact drift the reviewer found: re-ran the real target file and walked
+javalang's own AST for every `jexlVars.put(...)` call - all six now
+report their real source lines (352, 354, 356, 364, 366, 368) exactly.
+Also re-verified the synthetic two-arm repro from the reviewer's
+report (`handleFoo`/`handleBar`) now reports lines 4/5 correctly
+instead of both collapsing to line 3, and that the unrelated
+`markerCall()` after the switch - never drifted, even before this fix,
+since it sits outside the rewritten span - still correctly reports its
+own line.
+
+**Tests/adversarial checks run:** 2 new tests in `tests/
+test_modern_java_preprocessor.py`:
+`test_type_pattern_switch_preserves_per_statement_line_numbers` (the
+synthetic two-arm repro, asserting actual `IfStatement`/
+`then_statement`/`else_statement` AST positions, not just total
+newline count) and
+`test_type_pattern_switch_lets_javalang_report_correct_lines_for_the_real_crashing_file`
+(the real two-switch, eight-arm shape from `DefaultNotificationManager.java`,
+asserting every `jexlVars.put(...)` call's line via `tree.filter`).
+Both are exactly the kind of test the reviewer explicitly recommended
+adding before treating this layer as frozen. Re-ran the full existing
+suite (all 77 preprocessor tests, unchanged, still pass without
+modification - the fix is a pure internal rework of how the
+replacement text is assembled, not a change to what gets rewritten or
+when) plus the full 574-test suite. All four gates clean: `black
+--check`, `ruff check`, `mypy`, `git diff --check`. Re-verified both
+real files this rewrite touches
+(`DefaultNotificationManager.java`, `AbstractAnyMatchDAO.java`) still
+parse correctly end-to-end after the rework, not just the one the
+reviewer's report centered on.
+
+**What limitations remain:** None identified for this specific bug -
+the fix is targeted and the reviewer's own recommended regression
+tests now exist and pass. The reviewer's broader recommendation
+("ready to be marked frozen, or does something need to go back to a
+build session first") was answered by this entry itself: this was the
+one blocking finding, now fixed; everything else the reviewer checked
+held up without changes needed.
+
+**Effect on thesis chapters:** A concrete, citable example for Chapter
+3/5 of why this project's own build/QA session-separation discipline
+(Section 11) exists and earns its cost: a bug that survived three
+rounds of the *build* session's own testing (the original fix, plus
+two later fixes that extended the same function without re-checking
+this property) was found on the first pass by a session with no
+attachment to having written the code, specifically because it was
+told to independently re-derive safety claims rather than trust commit
+messages. Also a concrete instance of this project's stated
+distinction between "parses correctly" and "traces correctly" - two
+separate properties this tool is required to get right, confirmed
+here to actually be separable in practice (a rewrite can satisfy one
+while silently failing the other).
+
+**Freeze/handoff:** This entry's own fix has not itself been
+independently reviewed yet - per Section 11, recommend a fresh session
+confirm: (a) the piecewise reconstruction's own correctness beyond the
+two newly-added tests (e.g. a type-pattern switch where an arm's body
+itself spans many lines with internal blank lines/comments, not just
+the inter-arm gaps checked here); (b) that the exact-equality
+newline-count assertion in `_try_rewrite_type_pattern_switch` can
+never itself be the one thing silently masking a different
+construction bug (it already caught none in this session's own
+testing, which is the expected/correct outcome, but its own failure
+mode - silently leaving a switch untouched rather than ever risking
+wrong output - should be exercised directly, e.g. by temporarily
+injecting a deliberate off-by-one, not just reasoned about). The seven
+underlying crash-trigger fixes themselves (5ce2cb8..b3fe198) are
+otherwise independently reviewed and clean, per the review this entry
+responds to.

@@ -946,11 +946,10 @@ def _try_rewrite_type_pattern_switch(
     if arms is None:
         return None
     original_span = source[switch_start : brace_close + 1]
-    replacement = _build_if_else_chain(source, subject, arms)
-    pad = original_span.count("\n") - replacement.count("\n")
-    if pad < 0:
+    replacement = _build_if_else_chain(source, subject, arms, switch_start, brace_close)
+    if original_span.count("\n") != replacement.count("\n"):
         return None
-    return replacement + "\n" * pad, brace_close + 1
+    return replacement, brace_close + 1
 
 
 def _find_matching_close(
@@ -972,7 +971,7 @@ def _find_matching_close(
 
 def _parse_type_pattern_arms(
     masked: str, body_start: int, body_end: int
-) -> list[tuple[str, str | None, str | None, int, int]] | None:
+) -> list[tuple[str, str | None, str | None, int, int, int]] | None:
     """Classify every case/default arm between ``body_start``/``body_end``.
 
     Returns ``None`` (bail on the whole switch) if any arm isn't one of
@@ -981,9 +980,12 @@ def _parse_type_pattern_arms(
     full span (not a blind ``finditer`` over the whole range) - a bare
     ``default`` keyword occurring *inside* an already-classified
     ``case null, default ->`` label must never be found again as if it
-    were a second, separate arm.
+    were a second, separate arm. Each arm's own ``case``/``default``
+    keyword start is kept (not just where its ``->`` ends) so the
+    caller can preserve the exact source text *between* one arm and
+    the next, rather than only each arm's body.
     """
-    arms: list[tuple[str, str | None, str | None, int, int]] = []
+    arms: list[tuple[str, str | None, str | None, int, int, int]] = []
     cursor = body_start
     while True:
         keyword = _CASE_OR_DEFAULT_KEYWORD.search(masked, cursor, body_end)
@@ -997,7 +999,7 @@ def _parse_type_pattern_arms(
         body_end_index = _find_arrow_case_body_end(masked, arrow_end)
         if body_end_index is None or body_end_index > body_end:
             return None
-        arms.append((kind, type_text, binding_text, arrow_end, body_end_index))
+        arms.append((kind, type_text, binding_text, keyword.start(), arrow_end, body_end_index))
         cursor = body_end_index
     if not arms:
         return None
@@ -1026,19 +1028,56 @@ def _classify_one_arm(
 
 
 def _build_if_else_chain(
-    source: str, subject: str, arms: list[tuple[str, str | None, str | None, int, int]]
+    source: str,
+    subject: str,
+    arms: list[tuple[str, str | None, str | None, int, int, int]],
+    switch_start: int,
+    brace_close: int,
 ) -> str:
-    parts: list[str] = []
-    for index, (kind, type_text, binding_text, body_start, body_end) in enumerate(arms):
-        prefix = "if" if index == 0 else "else if"
-        body = source[body_start:body_end]
+    """Rebuild the switch's full span as an ``if``/``else if``/``else`` chain.
+
+    Preserves every byte of source *between* the synthesized headers -
+    comments, blank lines, the gap after the switch's own header, the
+    trailing gap before the switch's closing brace - by copying it
+    through verbatim, rather than keeping only each arm's body text and
+    dumping the whole newline deficit as padding at the very end. Each
+    synthesized header (``if (...)``, ``else if (...)``, ``else``) is
+    itself padded to match the newline count of the original
+    ``case``/``default`` clause it replaces, so a per-statement line
+    number *inside* the rewritten switch - not just the file's total
+    newline count - stays correct. Found needed by independent QA
+    review (IMPLEMENTATION_LOG.md, 2026-10-22): the previous version
+    only kept each arm's own body text, silently dropping every
+    inter-arm gap - safe (never a wrong AST) but wrong for line-number
+    traceability, confirmed on the real file this rewrite was built
+    for (`DefaultNotificationManager.java`).
+    """
+    pieces: list[str] = [_replace_preserving_newlines(source[switch_start : arms[0][3]], "")]
+    for index, (kind, type_text, binding_text, keyword_start, arrow_end, body_end) in enumerate(
+        arms
+    ):
+        if index > 0:
+            previous_body_end = arms[index - 1][5]
+            pieces.append(source[previous_body_end:keyword_start])
         if kind == "type":
-            parts.append(f"{prefix} ({subject} instanceof {type_text} {binding_text}) {body} ")
+            condition = f"{subject} instanceof {type_text} {binding_text}"
+            header = f"if ({condition})" if index == 0 else f"else if ({condition})"
         elif kind == "null":
-            parts.append(f"{prefix} ({subject} == null) {body} ")
+            condition = f"{subject} == null"
+            header = f"if ({condition})" if index == 0 else f"else if ({condition})"
         else:
-            parts.append(f"else {body}")
-    return "".join(parts)
+            header = "else"
+        pieces.append(_replace_preserving_newlines(source[keyword_start:arrow_end], header))
+        pieces.append(" ")
+        pieces.append(source[arrow_end:body_end])
+    last_body_end = arms[-1][5]
+    pieces.append(_replace_preserving_newlines(source[last_body_end : brace_close + 1], ""))
+    return "".join(pieces)
+
+
+def _replace_preserving_newlines(original_span: str, replacement: str) -> str:
+    """Replace a span with ``replacement``, padded to the same newline count."""
+    return replacement + "\n" * original_span.count("\n")
 
 
 _CASE_KEYWORD = re.compile(r"\bcase\b")
