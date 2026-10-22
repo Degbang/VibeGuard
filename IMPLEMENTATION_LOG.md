@@ -3797,14 +3797,17 @@ makes that number meaningful. This is a stronger, more defensible result
 for a viva than the previous unexamined 1.0, and the limitations section
 above gives a concrete, scoped next step rather than an open-ended one.
 
-**Status: DRAFT.** This entry, the dataset change, the new sample apps,
+**Status: confirmed by the student (2026-10-22).** The seven new sample
+apps' label rationale and the honest baseline-tie result below were
+reviewed and accepted as-is, no label changes requested. (Originally
+logged as DRAFT - this entry, the dataset change, the new sample apps,
 the baseline-comparison code, and the regenerated contract were all
 produced in this session per the student's request ("you draft
-everything, I review") and have not yet been reviewed or accepted by
+everything, I review") and had not yet been reviewed or accepted by
 the student. Per Section 9, do not treat this entry as settled project
 history, and do not build further on top of it, until the student has
 reviewed the seven new sample apps' label rationale and the honest
-result above and confirmed it.
+result above and confirmed it. That review has now happened.)
 
 ---
 
@@ -6329,7 +6332,10 @@ again inside this same session's momentum.
 
 ## [2026-09-14] - Layer 5 plain-language summary added alongside the SHAP table
 
-**Status: DRAFT, pending student review** (see note at end).
+**Status: confirmed by the student (2026-10-22).** Already validated in
+practice before the formal confirmation: your own 2026-10-03 "too
+technical" feedback on the zero-value phrasing led to a real fix with 3
+new regression tests, logged in this same entry below.
 
 **What the plan said:** Layer 5 is frozen (passed independent adversarial
 QA 2026-07-30); reopen only for a blocking correctness issue. This is not
@@ -6408,20 +6414,17 @@ a plain-language explanation panel alongside the technical SHAP table,
 useful for a thesis defense audience less familiar with SHAP mechanics.
 No change to Chapter 3/4's methodology description of SHAP itself.
 
-**Freeze / handoff:** This reopens frozen Layer 5 on student request, not
-a blocking-issue ground - flagged as such rather than silently treated as
-in-scope maintenance. Recommend a fresh session review this addition
-(the description-dict coverage guarantee and the fallback wording
-specifically) before re-freezing Layer 5. This entry was drafted by the
-same session that built the feature, at the student's explicit request,
-and has not yet been independently reviewed or confirmed - per Section 9,
-do not treat it as settled project history until the student confirms it.
+**Freeze / handoff:** Confirmed by the student (2026-10-22), re-freezing
+Layer 5 on this addition. The description-dict coverage guarantee and
+fallback wording this section originally asked a fresh session to
+review were effectively exercised already by the 2026-10-03 follow-up
+fix logged in this same entry, which touched exactly that wording.
 
 ---
 
 ## [2026-09-14] - Whole-process crash/hang supervisor extended from main.py to all three CLI entry points
 
-**Status: DRAFT, pending student review** (see note at end).
+**Status: confirmed by the student (2026-10-22).**
 
 **What the plan said:** The 2026-09-10 supervisor entries built and
 hardened a whole-process crash/hang guard for `main.py` only, deliberately
@@ -6510,19 +6513,15 @@ now state that all three CLI entry points (not just the primary scan
 command) are protected against the documented native-crash failure mode,
 not only the one with "a real audience."
 
-**Freeze / handoff:** This is a CLI-entry-point robustness change, not a
-change to any of Layer 1-5's detection/scoring/ML logic. This entry was
-drafted by the same session that built the feature, at the student's
-explicit request, following one independent QA pass (which found and this
-session then fixed the unrelated test-assertion regression above) - per
-Section 9, do not treat it as settled project history until the student
-confirms it.
+**Freeze / handoff:** Confirmed by the student (2026-10-22). This is a
+CLI-entry-point robustness change, not a change to any of Layer 1-5's
+detection/scoring/ML logic.
 
 ---
 
 ## [2026-09-14] - CWE-284 extended to recognize endpoint annotations inherited from an implemented interface
 
-**Status: DRAFT, pending student review** (see note at end).
+**Status: confirmed by the student (2026-10-22).**
 
 **What the plan said:** Logged 2026-09-02 as a real, precisely
 characterized, deliberately unfixed gap: 9 of `spring-petclinic-rest`'s
@@ -6739,22 +6738,19 @@ deliberately-unfixed limitation (malformed-input-only) rather than
 chased, consistent with this project's practice of not building defenses
 against inputs that cannot arise from valid source.
 
-**Freeze / handoff:** This reopens frozen Layer 1 on the same "real-world
-QA found a blocking gap" grounds already established repeatedly for it.
-Two independent QA passes have now run: the first found the collision
-bug and the unrelated test-assertion deletion (both fixed by this
-session), the second specifically re-verified the collision fix itself
-and found it correct, using a revert-and-confirm-failure technique
-against its own regression test rather than only reading the code. This
-entry was drafted by the same session that built the feature, at the
-student's explicit request - per Section 9, do not treat it as settled
-project history until the student confirms it.
+**Freeze / handoff:** Confirmed by the student (2026-10-22), re-freezing
+Layer 1 on this extension. Two independent QA passes had already run:
+the first found the collision bug and the unrelated test-assertion
+deletion (both fixed by this session), the second specifically re-
+verified the collision fix itself using a revert-and-confirm-failure
+technique against its own regression test rather than only reading the
+code.
 
 ---
 
 ## [2026-09-14] - CWE-20 extended to recognize @RequestBody/@Valid inherited from an implemented interface's parameters
 
-**Status: DRAFT, pending student review** (see note at end).
+**Status: confirmed by the student (2026-10-22).**
 
 **What the plan said:** The CWE-284 interface-annotation entry immediately
 above deliberately scoped CWE-20 out: "the annotations that matter for
@@ -6888,15 +6884,11 @@ freely, parameter-level annotations never silently suppress) as a
 deliberate methodology choice, citable as evidence of a considered,
 not reflexive, extension of the CWE-284 pattern.
 
-**Freeze / handoff:** This reopens frozen Layer 1 on the same "a bounded,
-well-scoped extension of an already-established, already-QA'd pattern"
-grounds as its CWE-284 sibling. One independent QA pass has run and found
-no bugs in the shipped parameter-matching/caveat logic (it did find and
-confirm the fix for a collision-handling bug, the same class already
-fixed once for the method-level index). This entry was drafted by the
-same session that built the feature, at the student's explicit request -
-per Section 9, do not treat it as settled project history until the
-student confirms it.
+**Freeze / handoff:** Confirmed by the student (2026-10-22), re-freezing
+Layer 1 on this extension. One independent QA pass had already run and
+found no bugs in the shipped parameter-matching/caveat logic (it did
+find and confirm the fix for a collision-handling bug, the same class
+already fixed once for the method-level index).
 
 ---
 
