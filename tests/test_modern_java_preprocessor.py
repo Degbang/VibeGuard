@@ -11,6 +11,7 @@ from vibeguard.layer1_static._modern_java_preprocessor import (
     desugar_arrow_style_switch_statements,
     desugar_simple_records,
     desugar_text_blocks,
+    desugar_type_pattern_switch_statements,
     preprocess,
     strip_generic_type_annotations,
     strip_pattern_matching_bindings,
@@ -702,6 +703,186 @@ def test_arrow_switch_statement_lets_javalang_parse_the_real_crashing_file() -> 
     )
     rewritten = preprocess(source)
     javalang.parse.parse(rewritten)
+
+
+def test_type_pattern_switch_is_rewritten_to_if_else_chain() -> None:
+    """The real Apache Syncope shape (IMPLEMENTATION_LOG.md 2026-10-22):
+    sequential type-pattern arms with a trailing ``default``."""
+    source = (
+        "class X {\n"
+        "    void f(Object a) {\n"
+        "        switch (a) {\n"
+        "            case User user ->\n"
+        '                jexlVars.put("user", userDataBinder.getUserTO(user, true));\n'
+        "            case Group group ->\n"
+        '                jexlVars.put("group", groupDataBinder.getGroupTO(group, true));\n'
+        "            default -> {\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = preprocess(source)
+    tree = javalang.parse.parse(rewritten)
+
+    assert tree.types[0].name == "X"
+    assert rewritten.count("\n") == source.count("\n")
+
+
+def test_type_pattern_switch_with_null_and_default_label_is_rewritten() -> None:
+    """The second real shape in the same file: ``case null, default ->``
+    combined into one trailing label - must not be found twice (the
+    bare word "default" appears a second time inside that label)."""
+    source = (
+        "class X {\n"
+        "    void f(Object before) {\n"
+        "        switch (before) {\n"
+        "            case UserTO userTO ->\n"
+        '                jexlVars.put("user", userTO);\n'
+        "            case GroupTO groupTO ->\n"
+        '                jexlVars.put("group", groupTO);\n'
+        "            case null, default -> {\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = preprocess(source)
+    javalang.parse.parse(rewritten)
+
+
+def test_type_pattern_switch_bare_null_case_becomes_null_check() -> None:
+    source = (
+        "class X {\n"
+        "    void f(Object a) {\n"
+        "        switch (a) {\n"
+        "            case null -> System.out.println(0);\n"
+        "            case User user -> System.out.println(user);\n"
+        "            default -> {\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_type_pattern_switch_statements(source)
+
+    assert "a == null" in rewritten
+    javalang.parse.parse(preprocess(source))
+
+
+def test_type_pattern_switch_with_complex_subject_is_left_untouched() -> None:
+    """The subject must be a simple identifier/dotted path - safe to
+    repeat verbatim in every generated ``instanceof`` check without
+    risking a duplicated side effect. A method-call subject is left
+    untouched rather than guessed at."""
+    source = (
+        "class X {\n"
+        "    void f() {\n"
+        "        switch (getValue()) {\n"
+        "            case User user -> System.out.println(user);\n"
+        "            default -> System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_type_pattern_switch_statements(source)
+
+    assert rewritten == source
+
+
+def test_type_pattern_switch_with_guarded_pattern_is_left_untouched() -> None:
+    """A ``when``-guarded pattern (Java 21) needs the guard condition
+    folded into the generated ``if``, not silently dropped - out of
+    scope for this pass, so the whole switch is left untouched rather
+    than guessing."""
+    source = (
+        "class X {\n"
+        "    void f(Object a) {\n"
+        "        switch (a) {\n"
+        "            case User user when user.isActive() -> System.out.println(user);\n"
+        "            default -> System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_type_pattern_switch_statements(source)
+
+    assert rewritten == source
+
+
+def test_type_pattern_switch_default_not_last_is_left_untouched() -> None:
+    """A ``default`` arm anywhere but last would need different handling
+    than a simple trailing ``else`` - left untouched rather than
+    guessed at, even though this ordering is unusual in practice."""
+    source = (
+        "class X {\n"
+        "    void f(Object a) {\n"
+        "        switch (a) {\n"
+        "            default -> System.out.println(0);\n"
+        "            case User user -> System.out.println(user);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_type_pattern_switch_statements(source)
+
+    assert rewritten == source
+
+
+def test_type_pattern_switch_used_as_an_expression_is_left_untouched() -> None:
+    """A switch used as a *value* (here, an assignment RHS) is detected
+    and skipped outright - defense in depth on top of the separately-
+    confirmed fact that the resulting ``if``/``else`` text would still
+    fail to parse there too (an ``if`` statement cannot appear on an
+    assignment's right-hand side), so this is never the only thing
+    standing between this rewrite and a wrong AST."""
+    source = (
+        "class X {\n"
+        "    String f(Object a) {\n"
+        "        String x = switch (a) {\n"
+        "            case User user -> user.getName();\n"
+        '            default -> "unknown";\n'
+        "        };\n"
+        "        return x;\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_type_pattern_switch_statements(source)
+
+    assert rewritten == source
+    with pytest.raises(javalang.parser.JavaSyntaxError):
+        javalang.parse.parse(source)
+
+
+def test_type_pattern_switch_lets_javalang_parse_the_real_crashing_file() -> None:
+    """End-to-end proof this closes the second, independent crash-risk
+    gap found in the same investigation (IMPLEMENTATION_LOG.md
+    2026-10-22): Apache Syncope's DefaultNotificationManager.java,
+    which the constant-label switch fix alone does not touch."""
+    source = (
+        "class X {\n"
+        "    void f(Object any, Object before) {\n"
+        "        any.ifPresentOrElse(\n"
+        "                a -> {\n"
+        "                    switch (a) {\n"
+        "                        case User user ->\n"
+        '                            jexlVars.put("user", userDataBinder.getUserTO(user, true));\n'
+        "                        default -> {\n"
+        "                        }\n"
+        "                    }\n"
+        "                },\n"
+        "                () -> {\n"
+        "                    switch (before) {\n"
+        "                        case UserTO userTO ->\n"
+        '                            jexlVars.put("user", userTO);\n'
+        "                        case null, default -> {\n"
+        "                        }\n"
+        "                    }\n"
+        "                });\n"
+        "    }\n"
+        "}\n"
+    )
+    javalang.parse.parse(preprocess(source))
 
 
 def test_preprocess_pipeline_handles_all_modern_constructs_together() -> None:

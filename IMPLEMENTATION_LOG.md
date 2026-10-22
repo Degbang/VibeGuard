@@ -11116,3 +11116,149 @@ a dedicated future session, given the size of what point 5 above
 found, or whether documenting Apache Syncope's own full-scan limitation
 more prominently (rather than treating it as a near-miss) is the more
 honest framing going forward.
+
+## [2026-10-22] - A third preprocessor fix, continuing past the entry above's own stopping point at the student's explicit request: Java 21 type-pattern switch statements
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** The entry immediately above this one explicitly
+decided to stop after two fixes, naming the construct behind
+`DefaultNotificationManager.java`'s remaining failure - Java 21
+pattern-matching `switch` with type-pattern case labels
+(`case User user -> ...`) - as needing control-flow restructuring,
+"precisely the kind of 'needs actual understanding of the body's
+structure' risk the original module docstring was protecting against,"
+and deliberately not attempted. The student explicitly asked to
+attempt it anyway, after being told exactly why it is riskier than the
+two already-shipped fixes.
+
+**What we actually did / found:**
+
+**1. Verified the equivalence is real before writing any code, not
+assumed from "it looks similar."** Java 21's own JLS defines
+pattern-matching `switch` as sequential type-pattern matching with no
+fall-through between arms - this is not an analogy, `switch (a) {
+case User user -> f(user); case Group g -> g(g); default -> {} }` and
+`if (a instanceof User user) { f(user); } else if (a instanceof Group
+g) { g(g); } else {}` are the same program. Checked the riskier
+direction directly before trusting this: does `instanceof TYPE
+binding` even parse under `javalang` once generated this way? No, on
+its own - but the already-shipped, already-tested
+`strip_pattern_matching_bindings` pass (which this rewrite deliberately
+does *not* duplicate) cleans it up later in the same `preprocess()`
+call, confirmed by running both passes together before writing the
+real implementation.
+
+**2. Built `desugar_type_pattern_switch_statements`, scoped
+deliberately narrower than the general construct**: the switch's
+subject must be a simple identifier or dotted field path (no method
+call - safe to repeat verbatim in every generated `instanceof` check
+without a double-evaluation side-effect concern, sidestepping that
+whole class of risk rather than solving it); every arm must be a plain
+type pattern, bare `null`, `default`, or `null, default` together, with
+`default`/`null, default` only ever the *last* arm - a guarded pattern
+(`case T t when cond -> ...`), a constant label, a misplaced `default`,
+or an unresolvable subject/body boundary bails on rewriting the *whole*
+switch, left untouched, rather than guessing at a partial translation.
+
+**3. Found and fixed two real bugs during construction, before trusting
+the implementation against the real file - not after.**
+   - **Pipeline ordering**: the already-shipped constant-label switch
+     fix (previous entry) triggers on the same bare `->` this new pass
+     needs, with no way to tell a type-pattern label from a constant
+     one - it would convert `case User user ->` to `case User user :`
+     *first* if it ran first, consuming the arrow this pass needed to
+     see. Confirmed directly that the resulting `case User user:` still
+     safely fails to parse either way (not a corruption, just an
+     inert outcome) before reordering `desugar_type_pattern_switch_
+     statements` ahead of it in `preprocess()`.
+   - **A real double-counting bug in arm parsing**: scanning for every
+     `case`/`default` keyword via a blind `finditer` over the whole
+     switch body finds the bare word "default" a *second* time when it
+     appears inside `case null, default ->` - treating the same label
+     as two separate arms. Caught by testing the real second switch
+     block in `DefaultNotificationManager.java` (`case null, default ->
+     {}`), not assumed safe from the simpler single-type-pattern test
+     alone. Fixed by advancing the arm-scanner's own cursor past each
+     classified arm's full span instead of using a position-blind
+     `finditer`, so an embedded keyword inside an already-consumed
+     label is never found again.
+
+**4. Added a second, independent safety check on top of the
+already-verified "switch expression" no-op finding, specifically
+because this rewrite is materially more invasive than the constant-
+label one.** The constant-label fix (previous entry) relies solely on
+the empirical fact that its output still fails to parse for a switch
+used as a value. For this rewrite, confirmed the same fact holds here
+too (`String x = switch(y) {...};` converted to `String x = if (...)
+{...} else {...};` still raises `JavaSyntaxError`, since an `if`
+statement cannot appear on an assignment's right-hand side) - but,
+because this transform restructures control flow rather than swapping
+one delimiter, added `_looks_like_a_statement_position` as defense in
+depth regardless: the character immediately preceding `switch`
+(skipping whitespace) must be `{`, `}`, `;`, `:`, or the start of the
+file - anything else (an `=`, a `return`, an opening `(` as a method
+argument, ...) skips the rewrite outright, so the already-confirmed
+no-op fact is never the *only* thing standing between this rewrite and
+a wrong AST.
+
+**5. Fixed the real file, confirmed through the actual CLI, confirmed
+zero regression.** `DefaultNotificationManager.java` now parses
+directly via `javalang` and the real scanner completes clean 5/5 runs
+(was crashing). Re-ran the full test suite and all 4 other previously-
+scanned `.qa-repos` entries (genie, WebGoat, quarkus-super-heroes,
+spring-petclinic-rest): identical finding counts to every prior
+baseline, zero regression from this third fix either.
+
+**Tests/adversarial checks run:** 8 new tests in `tests/
+test_modern_java_preprocessor.py`: the real two-switch shape from
+`DefaultNotificationManager.java` (separately and combined, including
+the `null, default` double-counting case); a bare `case null ->`
+confirmed to become a null check, not an `instanceof`; a complex
+(method-call) subject confirmed left untouched; a guarded pattern
+confirmed left untouched; a misplaced (non-last) `default` confirmed
+left untouched; a switch-expression confirmed left untouched *and*
+confirmed to still fail to parse on its own (both halves of point 4's
+defense-in-depth claim, not just one); an end-to-end test reproducing
+the real crashing file's exact two-switch shape through the full
+`preprocess()` pipeline. Full suite: 549 passed (541 + 8 new). All
+four gates clean: `black --check`, `ruff check`, `mypy`, `git diff
+--check`.
+
+**What limitations remain:** The full Apache Syncope repo still cannot
+be scanned as a whole - a fresh per-file check (same single-attempt-
+per-file method as the previous entry, with the same non-determinism
+caveat already logged there) still shows roughly 18 files crashing in
+isolation. This third fix closes one more confirmed, real trigger out
+of the larger set the previous entry already characterized as
+materially bigger than originally documented (15+ files, at least
+three distinct underlying syntax shapes) - it does not change that
+overall characterization, and the previous entry's own stated decision
+to stop chasing the full crash in this investigation still stands;
+this entry is a single, explicitly-requested exception to it, not a
+reversal of that judgment call.
+
+**Effect on thesis chapters:** A third, concrete instance of the same
+root-caused native-crash-fix pattern for Chapter 4/5, and a citable
+example of calibrating risk to the fix's own invasiveness rather than
+applying one fixed safety bar everywhere: the constant-label switch
+fix (previous entry) relies on one empirically-verified no-op fact;
+this one adds a second, independent, structural safety check on top of
+the same kind of fact, specifically because restructuring control flow
+is a materially different risk class than swapping a delimiter - worth
+stating explicitly as a methodological point, not just "we tested it
+and it worked."
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed - and given the previous entry's two fixes in this exact
+investigation already warrant independent review, this third one
+should get the same scrutiny in the same pass, not a separate one. Per
+Section 11, recommend a fresh session specifically check: (a) the
+pipeline-ordering fix and the double-counting fix, both found only by
+testing the real file rather than assumed from the simpler unit tests
+alone; (b) the `_looks_like_a_statement_position` guard's own edge
+cases (e.g. a type-pattern switch as the single statement of a `case
+X ->` arm in an *outer* switch, which this check's `:`-after-arrow
+shape does not yet explicitly test); (c) whether to pursue the
+remaining ~18 Syncope trigger files further, the same open question the
+previous entry already posed and this entry does not resolve.

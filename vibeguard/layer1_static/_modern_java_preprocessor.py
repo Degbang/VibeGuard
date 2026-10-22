@@ -66,6 +66,31 @@ Current coverage, and why each one either is or isn't handled this way:
   binding at scale - the same risk class as the type-use-annotation
   fix above, closed the same way (widen what javalang can parse
   directly, rather than relying on the fallback more than necessary).
+- **Pattern-matching ``switch`` with type-pattern case labels**
+  (``case User user -> ...``, Java 21): rewritten into the semantically
+  equivalent sequential ``if (SUBJECT instanceof User user) { ... }
+  else if (...) { ... } else { ... }`` chain - this is not a guess at
+  an equivalence, it is literally how the JLS defines this construct's
+  behavior (sequential type-pattern matching, first match wins, no
+  fall-through between arms). A materially bigger rewrite than the
+  constant-label switch-statement one above (restructuring the whole
+  statement, not swapping one delimiter), so scoped deliberately
+  narrowly and conservatively: the subject must be a simple identifier
+  or dotted field path (no method call, so it is safe to repeat
+  textually in every generated ``instanceof`` check without risking a
+  double side effect); every arm must be a plain type pattern, bare
+  ``null``, ``default``, or ``null, default`` together - a guarded
+  pattern (``case T t when cond -> ...``) or any other label shape
+  bails out of rewriting the *whole* switch, left untouched, rather
+  than guessing at a partial translation. Composes with the existing
+  pattern-matching-``instanceof`` stripper above rather than
+  duplicating it: this rewrite emits ``instanceof TYPE binding``
+  directly and leaves stripping that binding to the already-shipped,
+  already-tested pass later in the same `preprocess()` call - confirmed
+  directly that the combination parses, not assumed from each piece
+  working in isolation. Found needed scanning every file in Apache
+  Syncope individually after the constant-label fix still left the
+  full repo crashing (IMPLEMENTATION_LOG.md, 2026-10-22).
 - **Type-use annotations on generic type arguments** (JSR 308, e.g.
   ``List<@NotBlank String>``, the dominant Hibernate Validator
   field-validation pattern): the annotation(s) are stripped, leaving
@@ -222,6 +247,14 @@ def preprocess(source: str) -> str:
     """
     source = desugar_text_blocks(source)
     source = strip_generic_type_annotations(source)
+    # Type-pattern switches must be rewritten *before* the constant-label
+    # switch-statement rewrite below: both trigger on the same bare "->",
+    # and the constant-label rewrite's scan has no way to tell a type
+    # pattern's label apart from a constant one - it would otherwise
+    # convert a type-pattern arrow to a colon first, consuming the arrow
+    # this pass needs to see, leaving a safely-inert (still unparseable,
+    # confirmed - never a wrong AST) but also still-uncorrected switch.
+    source = desugar_type_pattern_switch_statements(source)
     source = desugar_arrow_style_switch_statements(source)
     source = strip_sealed_modifiers(source)
     source = strip_pattern_matching_bindings(source)
@@ -680,3 +713,182 @@ def _find_arrow_case_body_end(masked: str, body_start: int) -> int | None:
             return index + 1
         index += 1
     return None
+
+
+_SWITCH_HEADER_TRIGGER = re.compile(r"\bswitch\s*\(")
+_SIMPLE_SUBJECT = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
+_NULL_DEFAULT_ARM = re.compile(r"\s*null\s*,\s*default\s*->")
+_NULL_ARM = re.compile(r"\s*null\s*->")
+_TYPE_PATTERN_ARM = re.compile(r"\s*([A-Za-z_][\w.]*(?:<[^<>]*>)?)\s+([A-Za-z_]\w*)\s*->")
+_DEFAULT_ARM = re.compile(r"\s*->")
+_STATEMENT_POSITION_PRECEDING_CHARS = frozenset({"{", "}", ";", ":"})
+
+
+def _looks_like_a_statement_position(masked: str, index: int) -> bool:
+    """Whether ``switch`` at ``index`` is used as a statement, not a value.
+
+    Defense in depth on top of the already-confirmed-safe-no-op finding
+    below: this rewrite is a full control-flow restructuring, more
+    invasive than the constant-label one, so it is worth affirmatively
+    detecting a switch *expression* (``int x = switch(y) {...}``,
+    a `return switch(y) {...}`, a method argument, ...) and skipping it
+    outright, rather than relying only on the already-verified fact
+    that the resulting ``if``/``else`` text still fails to parse there
+    too (confirmed directly - see IMPLEMENTATION_LOG.md 2026-10-22 -
+    but this check means that fact is never the *only* thing standing
+    between this rewrite and a wrong AST).
+    """
+    cursor = index - 1
+    while cursor >= 0 and masked[cursor] in " \t\r\n":
+        cursor -= 1
+    return cursor < 0 or masked[cursor] in _STATEMENT_POSITION_PRECEDING_CHARS
+
+
+def desugar_type_pattern_switch_statements(source: str) -> str:
+    """Rewrite a type-pattern ``switch`` statement to an ``if``/``else`` chain.
+
+    See the module docstring for the full scope/safety discussion. In
+    short: only rewritten when the subject is a simple identifier/
+    dotted path (safe to repeat in every generated ``instanceof``
+    check) and every arm is a plain type pattern, bare ``null``,
+    ``default``, or ``null, default`` together, with ``default``/
+    ``null, default`` only ever the *last* arm if present at all - any
+    other shape (a guarded pattern, a constant label, a misplaced
+    default, an unresolvable subject or body boundary) leaves the
+    *whole* switch untouched rather than guessing at a partial
+    translation.
+    """
+    masked = _mask_protected_regions(source)
+    pieces: list[str] = []
+    last_end = 0
+    for switch_match in _SWITCH_HEADER_TRIGGER.finditer(masked):
+        switch_start = switch_match.start()
+        if switch_start < last_end or not _looks_like_a_statement_position(masked, switch_start):
+            continue
+        rewritten = _try_rewrite_type_pattern_switch(
+            source, masked, switch_start, switch_match.end() - 1
+        )
+        if rewritten is None:
+            continue
+        replacement, span_end = rewritten
+        pieces.append(source[last_end:switch_start])
+        pieces.append(replacement)
+        last_end = span_end
+    pieces.append(source[last_end:])
+    return "".join(pieces)
+
+
+def _try_rewrite_type_pattern_switch(
+    source: str, masked: str, switch_start: int, paren_open: int
+) -> tuple[str, int] | None:
+    paren_close = _find_matching_close(masked, paren_open, "(", ")")
+    if paren_close is None:
+        return None
+    subject = source[paren_open + 1 : paren_close].strip()
+    if not _SIMPLE_SUBJECT.match(subject):
+        return None
+    brace_open = paren_close + 1
+    while brace_open < len(masked) and masked[brace_open] in " \t\r\n":
+        brace_open += 1
+    if brace_open >= len(masked) or masked[brace_open] != "{":
+        return None
+    brace_close = _find_matching_close(masked, brace_open, "{", "}")
+    if brace_close is None:
+        return None
+    arms = _parse_type_pattern_arms(masked, brace_open + 1, brace_close)
+    if arms is None:
+        return None
+    original_span = source[switch_start : brace_close + 1]
+    replacement = _build_if_else_chain(source, subject, arms)
+    pad = original_span.count("\n") - replacement.count("\n")
+    if pad < 0:
+        return None
+    return replacement + "\n" * pad, brace_close + 1
+
+
+def _find_matching_close(
+    masked: str, open_index: int, open_char: str, close_char: str
+) -> int | None:
+    depth = 1
+    index = open_index + 1
+    length = len(masked)
+    while index < length:
+        if masked[index] == open_char:
+            depth += 1
+        elif masked[index] == close_char:
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _parse_type_pattern_arms(
+    masked: str, body_start: int, body_end: int
+) -> list[tuple[str, str | None, str | None, int, int]] | None:
+    """Classify every case/default arm between ``body_start``/``body_end``.
+
+    Returns ``None`` (bail on the whole switch) if any arm isn't one of
+    the understood shapes, or if a ``default``/``null, default`` arm
+    appears anywhere but last. Advances its own cursor past each arm's
+    full span (not a blind ``finditer`` over the whole range) - a bare
+    ``default`` keyword occurring *inside* an already-classified
+    ``case null, default ->`` label must never be found again as if it
+    were a second, separate arm.
+    """
+    arms: list[tuple[str, str | None, str | None, int, int]] = []
+    cursor = body_start
+    while True:
+        keyword = _CASE_OR_DEFAULT_KEYWORD.search(masked, cursor, body_end)
+        if keyword is None:
+            break
+        is_default_keyword = masked[keyword.start() : keyword.end()] == "default"
+        arm = _classify_one_arm(masked, keyword.end(), is_default_keyword)
+        if arm is None:
+            return None
+        kind, type_text, binding_text, arrow_end = arm
+        body_end_index = _find_arrow_case_body_end(masked, arrow_end)
+        if body_end_index is None or body_end_index > body_end:
+            return None
+        arms.append((kind, type_text, binding_text, arrow_end, body_end_index))
+        cursor = body_end_index
+    if not arms:
+        return None
+    for non_final_arm in arms[:-1]:
+        if non_final_arm[0] == "else":
+            return None
+    return arms
+
+
+def _classify_one_arm(
+    masked: str, start: int, is_default_keyword: bool
+) -> tuple[str, str | None, str | None, int] | None:
+    if is_default_keyword:
+        match = _DEFAULT_ARM.match(masked, start)
+        return ("else", None, None, match.end()) if match else None
+    match = _NULL_DEFAULT_ARM.match(masked, start)
+    if match is not None:
+        return ("else", None, None, match.end())
+    match = _NULL_ARM.match(masked, start)
+    if match is not None:
+        return ("null", None, None, match.end())
+    match = _TYPE_PATTERN_ARM.match(masked, start)
+    if match is not None:
+        return ("type", match.group(1), match.group(2), match.end())
+    return None
+
+
+def _build_if_else_chain(
+    source: str, subject: str, arms: list[tuple[str, str | None, str | None, int, int]]
+) -> str:
+    parts: list[str] = []
+    for index, (kind, type_text, binding_text, body_start, body_end) in enumerate(arms):
+        prefix = "if" if index == 0 else "else if"
+        body = source[body_start:body_end]
+        if kind == "type":
+            parts.append(f"{prefix} ({subject} instanceof {type_text} {binding_text}) {body} ")
+        elif kind == "null":
+            parts.append(f"{prefix} ({subject} == null) {body} ")
+        else:
+            parts.append(f"else {body}")
+    return "".join(parts)
