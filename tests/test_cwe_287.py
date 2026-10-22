@@ -73,6 +73,30 @@ def test_detect_in_java_does_not_flag_boolean_literal_comparison() -> None:
     assert "isValid" not in identifiers
 
 
+def test_detect_in_java_does_not_flag_a_tokenizer_reference_comparison(
+    tmp_path: Path,
+) -> None:
+    """ "token" is a real credential keyword, but also the root of an
+    unrelated, common software term - splitting a string into pieces.
+    A ``StringTokenizer``-shaped reference compared with ``==`` is an
+    ordinary (if unusual) reference comparison, not a credential
+    comparison - found via the same shared ``is_credential_name`` fix
+    that closed this for cwe_798.py's method-name check
+    (IMPLEMENTATION_LOG.md 2026-10-22)."""
+    java_file = tmp_path / "Parser.java"
+    java_file.write_text(
+        "public class Parser {\n"
+        "    boolean sameTokenizer(Object tokenizer, Object other) {\n"
+        "        return tokenizer == other;\n"
+        "    }\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    assert detect_in_java(result) == ()
+
+
 def test_detect_in_java_flags_credential_compared_to_string_literal(tmp_path: Path) -> None:
     java_file = tmp_path / "Foo.java"
     java_file.write_text(

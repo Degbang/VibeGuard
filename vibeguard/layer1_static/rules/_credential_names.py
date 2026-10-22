@@ -42,11 +42,26 @@ CREDENTIAL_KEYWORDS = (
 
 _WORD_PATTERN = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
 
+# "token" is a real credential keyword, but also the root of an
+# unrelated, extremely common software term - splitting a string into
+# pieces ("tokenize"/"tokenizer"/"tokenization"/"detokenize"). Found
+# scanning xs2a-adapter (IMPLEMENTATION_LOG.md 2026-10-22):
+# `tokenizeToStringArray(...)`, a string-splitting utility method with
+# nothing to do with credentials, was flagged purely because "token"
+# is a substring of "tokenize". Excluded narrowly - this one specific,
+# real false-positive shape - rather than a broad word-boundary
+# rewrite of the whole substring match, which would risk changing
+# every other deliberately-permissive match this module documents
+# (e.g. "passwordHash" is intentionally still a match).
+_TOKENIZE_FALSE_POSITIVE = re.compile(r"tokeniz")
+
 
 def is_credential_name(name: str) -> bool:
     """Case-insensitive substring match against known credential keywords."""
     lowered = name.lower()
-    return any(keyword in lowered for keyword in CREDENTIAL_KEYWORDS)
+    if not any(keyword in lowered for keyword in CREDENTIAL_KEYWORDS):
+        return False
+    return not _TOKENIZE_FALSE_POSITIVE.search(lowered)
 
 
 def last_word(identifier: str) -> str:

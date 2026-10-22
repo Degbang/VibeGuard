@@ -1296,6 +1296,52 @@ def test_detect_in_java_still_flags_a_real_setter_with_a_weak_literal_password(
     assert {f.identifier for f in detect_in_java(result)} == {"setPassword"}
 
 
+# Found scanning xs2a-adapter's real StringUtils.java
+# (.qa-repos/xs2a-adapter-20261010): "token" is a real credential
+# keyword, but also the root of an unrelated, extremely common
+# software term - splitting a string into pieces. The pre-existing
+# call-site heuristic (_check_method_invocation) treated the method
+# name "tokenizeToStringArray" as credential-shaped purely because
+# "token" is a substring of "tokenize", producing a real false
+# positive on a locale-parsing utility with nothing to do with
+# credentials.
+def test_detect_in_java_does_not_flag_a_tokenize_method_name(tmp_path: Path) -> None:
+    java_file = tmp_path / "StringUtils.java"
+    java_file.write_text(
+        "public class StringUtils {\n"
+        "    static String[] tokenizeToStringArray(String s, String delimiters) {\n"
+        '        return s.split("_ ");\n'
+        "    }\n"
+        "    static String[] tokenizeLocaleSource(String localeSource) {\n"
+        '        return tokenizeToStringArray(localeSource, "_ ");\n'
+        "    }\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    assert detect_in_java(result) == ()
+
+
+def test_detect_in_java_still_flags_a_real_auth_token_method(tmp_path: Path) -> None:
+    """The fix above must not become a blanket "token" exclusion - a real
+    call hardcoding an auth token is exactly the vulnerability this rule
+    exists to catch, and "AuthToken" shares no "tokeniz" substring with
+    the excluded false-positive shape."""
+    java_file = tmp_path / "Config.java"
+    java_file.write_text(
+        "public class Config {\n"
+        "    void configure() {\n"
+        '        client.setAuthToken("hunter2-token-value");\n'
+        "    }\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    assert {f.identifier for f in detect_in_java(result)} == {"setAuthToken"}
+
+
 def test_detect_in_java_pins_the_known_miss_on_a_parameter_suffixed_setter(
     tmp_path: Path,
 ) -> None:

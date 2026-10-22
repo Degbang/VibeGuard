@@ -12256,3 +12256,93 @@ rare shape in practice); (b) whether to continue into CWE-287/CWE-1035
 review across the seven-repo sweep, the natural next item this entry
 does not resolve; (c) the two still-open CWE-798 shapes from the
 previous entry.
+
+## [2026-10-22] - Fixed one of the two remaining CWE-798 false-positive shapes: "token" matching inside "tokenize"
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** Two CWE-798 false-positive shapes in
+`xs2a-adapter` were explicitly deferred two entries ago at the
+student's direction (narrowest fix chosen over fixing all three at
+once): a credential keyword matching inside an unrelated word
+(`tokenizeToStringArray`), and credential-keyword-named constants
+holding a message or property-key name, not secret material. The
+student asked to continue through the full remaining list.
+
+**What we actually did / found:** `is_credential_name`
+(`_credential_names.py`, shared by `cwe_798.py` and `cwe_287.py`) is a
+deliberate, documented case-insensitive substring match - "password",
+"token", etc. matching anywhere in an identifier, by design, with
+each caller doing its own further narrowing. "token" is unusual among
+the keyword list: it's also the root of an extremely common,
+completely unrelated software term - splitting a string into pieces
+("tokenize"/"tokenizer"/"tokenization"). `tokenizeToStringArray(...)`
+- a locale-parsing string utility, confirmed to have nothing to do
+with credentials - was flagged purely because "token" is a substring
+of "tokenize".
+
+**Fix:** Added a narrow, targeted exclusion directly in
+`is_credential_name` itself (not a broad word-boundary rewrite of the
+whole substring match, which would risk changing every other
+deliberately-permissive match this module already documents, e.g.
+"passwordHash" is intentionally still a match): after the existing
+keyword substring check passes, a second check rejects the match if
+the identifier also contains "tokeniz" anywhere. Fixed at the shared
+root rather than in `cwe_798.py`'s own wrapper, since `cwe_287.py`
+imports and calls `is_credential_name` identically (confirmed by
+reading its imports directly) and has the same theoretical exposure -
+a variable named like `tokenizer` compared with `==` would be an
+ordinary reference comparison, not a credential one, under the exact
+same reasoning.
+
+**Why:** Confirmed directly, not assumed: `is_credential_name` now
+returns `False` for both `tokenizeToStringArray` and
+`StringTokenizer`, while still returning `True` for `getAuthToken`,
+`password`, and `apiTokenValue` - the fix is specific to the
+"tokeniz" shape, not a general loosening of "token" matching. Re-ran
+the real target file: the `tokenizeToStringArray` finding is gone from
+`xs2a-adapter`'s CWE-798 list; the other four (the still-deferred,
+message/property-key-valued shape) are untouched. Checked the entire
+corpus for regression risk, not just the one file: grepped every
+`.qa-repos` entry for any identifier containing "tokeniz" (3 files
+total, one each in xs2a-adapter and two in genie) and confirmed
+genie's full finding count is unchanged (122, identical to the
+previous entry) - nothing there was depending on matching "tokeniz".
+
+**Tests/adversarial checks run:** 3 new tests:
+`test_detect_in_java_does_not_flag_a_tokenize_method_name` and
+`test_detect_in_java_still_flags_a_real_auth_token_method` in `tests/
+test_cwe_798.py` (the real false-positive shape, and the negative
+case confirming genuine credential-named methods are still caught);
+`test_detect_in_java_does_not_flag_a_tokenizer_reference_comparison`
+in `tests/test_cwe_287.py` (confirming the shared-root fix benefits
+that rule identically, not just `cwe_798.py`). Full suite: 586 passed
+(583 + 3). All four gates clean: `black --check` (one real reformat),
+`ruff check`, `mypy`, `git diff --check`.
+
+**What limitations remain:** One CWE-798 shape from the earlier entry
+remains open: credential-keyword-named constants holding a free-text
+message (`INVALID_CREDENTIALS_TYPE_MESSAGE`) or a URL path/property-
+key name used to look up a secret elsewhere, not the secret itself
+(`TOKEN_ENDPOINT`, `SANTANDER_TOKEN_URL_PROPERTY`,
+`VERLAG_API_KEY_VALUE`). CWE-287 and CWE-1035 have not yet been
+reviewed across the seven-repo sweep.
+
+**Effect on thesis chapters:** A fourth, distinct CWE-798 false-
+positive pattern for Chapter 4/5, continuing the same real-repo
+evaluation methodology. Worth noting for Chapter 3's discussion of
+this project's substring-matching design: "deliberately permissive,
+narrow exclusions added on real need" (the module's own stated
+philosophy) held up again here - the fix is one targeted exclusion for
+one confirmed real shape, not a defensive rewrite of the underlying
+matching strategy.
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed. Per Section 11, recommend a fresh session check: (a) whether
+any other credential keyword in the list has a similar "common
+unrelated word" collision not yet found (e.g. "secret" inside some
+unrelated compound word) - not searched for systematically, only
+"token" was investigated, since it's the one keyword this session's
+real-world scanning actually surfaced a collision for; (b) the still-
+open message/property-key-valued constant shape; (c) CWE-287/CWE-1035
+review across the seven-repo sweep, not yet started.
