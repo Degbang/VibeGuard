@@ -11815,3 +11815,93 @@ injecting a deliberate off-by-one, not just reasoned about). The seven
 underlying crash-trigger fixes themselves (5ce2cb8..b3fe198) are
 otherwise independently reviewed and clean, per the review this entry
 responds to.
+
+## [2026-10-22] - Second independent QA review confirms the line-number fix; one new, pre-existing, non-blocking finding surfaces
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** The previous entry's own fix (`2b33da8`) had
+not itself been independently reviewed - it was written and verified
+by the same session that received the original finding, which is
+exactly the bias Section 11 exists to counter. The student was shown
+this gap explicitly and asked to close it, consistent with this whole
+investigation's practice of a fresh, memory-less agent reviewing a
+build session's work rather than the build session re-checking itself.
+
+**What we actually did / found:** A second fresh agent (no memory of
+writing `2b33da8` or anything before it) read this file and CLAUDE.md
+in full, then reviewed `git show 2b33da8` specifically - a focused
+review, not a from-scratch re-review of all seven underlying fixes,
+since the first review already covered those. It independently wrote
+its own test cases (not reused from the build session) covering
+ground the two shipped regression tests didn't: a multi-line arm body
+with an internal comment and blank line, a 7-arm switch with a block
+comment spanning 3 lines between arms plus a same-line trailing
+comment on a `case`, a single-arm switch, and a header itself
+spanning multiple lines via an embedded comment. All six scenarios
+showed zero line-number drift, confirmed via real `javalang` AST
+positions, not just total newline count. It also reasoned through (and
+could not break, despite trying CRLF files and multi-line headers) the
+claim that the new exact-equality safety check is a true mathematical
+invariant of the piecewise construction, not merely an empirically-
+unbroken one - every byte of the original span is accounted for
+exactly once, either copied verbatim or newline-padded, so the two
+counts cannot disagree. It confirmed the arm-tuple shape change (5
+elements to 6) has exactly one producer and one consumer, no stale
+positional-indexing assumption anywhere else in the repo, and that the
+fix doesn't touch any of the conditions deciding *whether* a switch
+gets rewritten at all (only *how* the replacement text for an
+already-decided rewrite gets built), so it cannot change which
+switches fall through to Tree-sitter.
+
+It found one new issue - **not a regression from this commit**,
+confirmed by extracting the pre-fix module from the parent commit
+(`b3fe198`) and reproducing the identical failure against it
+byte-for-byte: a type-pattern switch whose *only* arm is a bare
+`default -> ...` (no `case` arm at all) gets rewritten to a dangling
+`else ...;` with no preceding `if` - invalid Java, fails to re-parse.
+Root cause predates `2b33da8` entirely: `_build_if_else_chain`'s
+original version (shipped in the third preprocessor-fix entry, well
+before this session's QA round) always emits a bare `else` for an
+"else"-kind arm regardless of its position, and
+`_parse_type_pattern_arms` never required at least one non-`else` arm
+to exist before the final one. Confirmed safe per this module's
+standing invariant either way:
+`ast_parser.py` catches the resulting `JavaSyntaxError` and falls
+through to the Tree-sitter path for that one file, never producing a
+silently-wrong AST - just an avoidable fallback for a narrow, unusual
+shape (a switch with zero type/null case labels, only `default`).
+
+**Why:** All four gates and the full 574-test suite re-run
+independently, matching this file's own prior claims exactly - no
+discrepancy found anywhere in either review.
+
+**What limitations remain:** The new default-only-arm finding is
+open, logged here rather than silently fixed, per the student's own
+standing preference to decide whether a given finding gets fixed now
+or deferred. It is narrow (requires a switch with *zero* type/null
+arms, which is an unusual real-world shape - every real file this
+investigation found used at least one genuine type-pattern arm
+alongside `default`) and non-blocking (already fails closed, not
+silently).
+
+**Effect on thesis chapters:** For Chapter 3/5: a second, independent
+confirmation that this project's build/QA separation discipline keeps
+finding real things a build session's own testing - even thorough,
+regression-test-backed testing - didn't: the first review found the
+line-number bug itself; this second review, specifically commissioned
+to re-check *that fix*, found a third, different, pre-existing gap in
+the same function that neither the original build session nor the
+first QA review had surfaced. Worth citing as evidence the practice
+compounds rather than just catching one bug per pass.
+
+**Freeze/handoff:** Per both independent reviews' explicit
+recommendation, `desugar_type_pattern_switch_statements`'s fix
+(`2b33da8`) is ready to be marked frozen - no blocking issues found
+in it specifically. The seven underlying crash-trigger fixes
+(5ce2cb8..b3fe198) were already confirmed clean by the first review.
+The new default-only-arm finding is a separate, explicitly non-
+blocking item for the student to decide on: fix now as a small
+follow-up, or log as a standing known limitation and move on - not
+addressed in this entry either way, left for the student's explicit
+call per Section 11's "ask before logging/acting" practice.
