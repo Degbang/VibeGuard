@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import javalang
+import pytest
 
 from vibeguard.layer1_static._modern_java_preprocessor import (
+    desugar_arrow_style_switch_statements,
     desugar_simple_records,
     desugar_text_blocks,
     preprocess,
@@ -214,6 +216,30 @@ def test_pattern_matching_instanceof_preserves_line_number_across_linebreak() ->
     method = tree.types[0].body[0]
     local_var = method.body[0].then_statement.statements[0]
     assert local_var.position.line == 5
+
+
+def test_pattern_matching_instanceof_with_final_binding_is_stripped() -> None:
+    """``o instanceof final String s`` (the pattern variable marked
+    ``final``) - found in real code (Apache Syncope, IMPLEMENTATION_LOG.md
+    2026-10-22) causing a native-crash-prone Tree-sitter fallback.
+    ``final`` must be dropped along with the binding, not left stranded
+    with nothing left to modify."""
+    source = "boolean check(Object o) { return o instanceof final String s && s.length() > 0; }"
+    rewritten = strip_pattern_matching_bindings(source)
+
+    assert "final" not in rewritten
+    assert "s.length" in rewritten  # the later reference is untouched
+    assert "instanceof String" in rewritten
+    javalang.parse.parse(f"class X {{ {rewritten} }}")
+
+
+def test_pattern_matching_instanceof_with_final_and_generics_is_stripped() -> None:
+    source = "boolean check(Object o) { return o instanceof final java.util.List<String> items; }"
+    rewritten = strip_pattern_matching_bindings(source)
+
+    assert "final" not in rewritten
+    assert "items" not in rewritten
+    assert "instanceof java.util.List<String>" in rewritten
 
 
 def test_pattern_instanceof_text_inside_string_literals_is_not_stripped() -> None:
@@ -493,6 +519,189 @@ def test_generic_type_use_annotation_lets_javalang_parse_without_tree_sitter_fal
     assert parsed.status == ast_parser.ParseStatus.OK
     assert parsed.tree is not None
     assert parsed.tree_sitter is None
+
+
+def test_arrow_switch_statement_single_statement_body_is_rewritten() -> None:
+    """The real Apache Syncope shape (IMPLEMENTATION_LOG.md 2026-10-22):
+    a single-label arrow case whose body is one statement."""
+    source = (
+        "class X {\n"
+        "    void f(String name) {\n"
+        "        switch (name) {\n"
+        '            case "A" ->\n'
+        "                System.out.println(1);\n"
+        '            case "B" ->\n'
+        "                System.out.println(2);\n"
+        "            default ->\n"
+        "                System.out.println(3);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_arrow_style_switch_statements(source)
+    tree = javalang.parse.parse(rewritten)
+
+    assert tree.types[0].name == "X"
+    assert rewritten.count("\n") == source.count("\n")
+
+
+def test_arrow_switch_statement_block_body_is_rewritten() -> None:
+    source = (
+        "class X {\n"
+        "    void f(int y) {\n"
+        "        switch (y) {\n"
+        "            case 1: {\n"
+        "            }\n"
+        "            case 2 -> {\n"
+        "                System.out.println(1);\n"
+        "                System.out.println(2);\n"
+        "            }\n"
+        "            default -> {\n"
+        "                System.out.println(0);\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_arrow_style_switch_statements(source)
+    javalang.parse.parse(rewritten)
+
+
+def test_arrow_switch_statement_throw_body_is_rewritten() -> None:
+    source = (
+        "class X {\n"
+        "    void f(int y) {\n"
+        "        switch (y) {\n"
+        "            case 1 -> throw new RuntimeException();\n"
+        "            default -> System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_arrow_style_switch_statements(source)
+    javalang.parse.parse(rewritten)
+
+
+def test_arrow_switch_statement_with_lambda_in_body_is_not_confused() -> None:
+    """A lambda's own ``->`` inside the case body must not be mistaken
+    for a second case arrow, and the body's real terminating ``;`` must
+    be found past the lambda's own parens, not inside them."""
+    source = (
+        "class X {\n"
+        "    void f(int y, java.util.List<String> list) {\n"
+        "        switch (y) {\n"
+        "            case 1 -> list.forEach(s -> System.out.println(s));\n"
+        "            default -> System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_arrow_style_switch_statements(source)
+    javalang.parse.parse(rewritten)
+
+
+def test_arrow_switch_statement_multi_label_case_is_left_untouched() -> None:
+    """Colon-style has no equivalent single-label-list syntax, so a
+    comma-separated multi-label arrow case is deliberately never
+    rewritten, even though an unrelated single-label case in the same
+    switch block (here, ``default``) still is - each case arm is
+    found and handled independently."""
+    source = (
+        "class X {\n"
+        "    void f(int y) {\n"
+        "        switch (y) {\n"
+        "            case 1, 2 -> System.out.println(1);\n"
+        "            default -> System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_arrow_style_switch_statements(source)
+
+    assert "case 1, 2 -> System.out.println(1);" in rewritten
+    assert "default : System.out.println(0); break;" in rewritten
+
+
+def test_arrow_switch_expression_is_left_as_a_safe_no_op() -> None:
+    """A switch used as a *value* (here, an assignment RHS) must still
+    fail to parse after this rewrite, not succeed with the wrong
+    semantics - javalang cannot parse switch-as-expression at all,
+    colon-style bodies included, so this is a true no-op for it, never
+    a silently-wrong AST."""
+    source = (
+        "class X {\n"
+        "    int f(int y) {\n"
+        "        int x = switch (y) {\n"
+        "            case 1 -> 5;\n"
+        "            default -> 0;\n"
+        "        };\n"
+        "        return x;\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_arrow_style_switch_statements(source)
+
+    with pytest.raises(javalang.parser.JavaSyntaxError):
+        javalang.parse.parse(rewritten)
+    with pytest.raises(javalang.parser.JavaSyntaxError):
+        javalang.parse.parse(source)
+
+
+def test_arrow_switch_statement_with_type_pattern_label_is_left_as_a_safe_no_op() -> None:
+    """Java 21 pattern-matching switch (``case User user -> ...``) is
+    deliberately out of scope - colon-style has no grammar for a type-
+    pattern case label either, with or without this rewrite, so this
+    is confirmed to stay a safe no-op rather than a silent corruption
+    risk, not merely assumed safe."""
+    source = (
+        "class X {\n"
+        "    void f(Object a) {\n"
+        "        switch (a) {\n"
+        "            case String s ->\n"
+        "                System.out.println(s);\n"
+        "            default -> {\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_arrow_style_switch_statements(source)
+
+    with pytest.raises(javalang.parser.JavaSyntaxError):
+        javalang.parse.parse(rewritten)
+
+
+def test_arrow_switch_text_inside_string_literal_is_not_rewritten() -> None:
+    source = 'class X { String s = "case 1 -> foo();"; }\n'
+    rewritten = desugar_arrow_style_switch_statements(source)
+
+    assert rewritten == source
+
+
+def test_arrow_switch_statement_lets_javalang_parse_the_real_crashing_file() -> None:
+    """End-to-end proof this closes the crash-risk gap it was built for:
+    the real Apache Syncope file (IMPLEMENTATION_LOG.md 2026-10-22) that
+    forced the Tree-sitter fallback - and crashed the native binding at
+    the full-repo scale - now parses directly via javalang."""
+    source = (
+        "class X {\n"
+        "    void f(String attrName) {\n"
+        "        if (null == attrName) {\n"
+        "        } else {\n"
+        "            switch (attrName) {\n"
+        '                case "__NAME__" ->\n'
+        '                    System.out.println("userId=");\n'
+        '                case "__PASSWORD__" ->\n'
+        '                    System.out.println("password=");\n'
+        "                default ->\n"
+        "                    System.out.println(attrName);\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = preprocess(source)
+    javalang.parse.parse(rewritten)
 
 
 def test_preprocess_pipeline_handles_all_modern_constructs_together() -> None:

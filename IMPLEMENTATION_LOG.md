@@ -10935,3 +10935,184 @@ returning an explicit "freeze as-is, no revision needed" verdict. Point
 feature name is worth splitting - remains genuinely open, not resolved
 by that review; left as a judgment call for whoever next touches this
 feature, not a blocker to freezing the current change.
+
+## [2026-10-22] - Two more safe preprocessor fixes closing real native-crash triggers; the broader Apache Syncope crash turns out to be a much bigger problem than the 2026-10-04 entry characterized
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** A routine full-repo re-scan (all 8 `.qa-repos`
+entries) reproduced Apache Syncope's already-documented full-scan
+native crash (2026-10-04: a Java 14+ arrow-labelled `switch` *statement*
+in `ProvisioningImpl.java`, forcing the Tree-sitter fallback at scale).
+The student explicitly asked to research a fix, after being warned the
+obvious approach (text-rewriting arrow-style switch bodies back to
+colon-style) is exactly what the preprocessor's own module docstring
+had already considered and declined, for a stated, specific reason -
+getting it wrong risks silently corrupting the AST, worse than a clean
+crash.
+
+**What we actually did / found:**
+
+**1. Verified the declined approach is safe for the *specific*,
+narrower real-world shape before writing any code, not after.** The
+real crashing file's switch is a *statement* (not a value-producing
+*expression*) with single-label, single-statement case bodies - a much
+narrower case than "any arrow-style switch." Checked directly whether
+the original concern (silently misreading a switch *expression*)
+actually applies here: `javalang` 0.13.0 cannot parse a switch used as
+an expression at all, colon-style case bodies included - confirmed by
+converting `int x = switch(y) { case 1 -> 5; ... };` to colon-style by
+hand and finding it *still* raises `JavaSyntaxError`, identically to
+the original. This means the rewrite can only ever succeed for a
+genuine switch statement; for an expression it is a true no-op (still
+fails to parse, still falls through to Tree-sitter), never a
+successfully-parsed-but-wrong AST. Also verified block bodies, `throw`
+bodies, and a lambda's own `->` nested inside a case body are all
+handled correctly before writing the real implementation.
+
+**2. Built `desugar_arrow_style_switch_statements`**, scanning forward
+from every `case`/`default` keyword (both reserved words - unambiguous
+wherever they appear) to whichever of `,`/`:`/`->` comes first: a comma
+means a multi-label case (`case A, B -> ...`, left untouched -
+colon-style has no equivalent single-label-list syntax, and expanding
+it correctly would need real understanding of the label structure,
+exactly the risk being avoided); a colon means already colon-style
+(nothing to do); only a `->` found first is rewritten, to
+`case X: <body> break;`, with the body's own end found by a depth-
+tracked scan (block body ends at its matching `}`; anything else ends
+at the first `;` at bracket depth 0, so a nested lambda's arrow or a
+`for(init;cond;update)`'s own semicolons are never mistaken for the
+body's own terminator).
+
+**3. Fixed at the root, confirmed with the real file**: the real
+`ProvisioningImpl.java` now parses directly via `javalang` (confirmed
+10/10 clean runs through the real CLI, both scanning the single file
+and - at the time - the smaller `fit/` module containing it).
+
+**4. Found a second, independent, real trigger while re-scanning the
+*full* repo to confirm the fix held at scale: it still crashed, 5/5.**
+Checked every Java file in the full Syncope clone for whether it needs
+the Tree-sitter fallback at all (not just re-bisecting blindly) -
+`DefaultNotificationManager.java` uses `any instanceof final User
+user`/`output instanceof final ProvisioningResult<?> result` -
+pattern-matching `instanceof` with the bound variable itself marked
+`final`, a shape the existing `strip_pattern_matching_bindings` regex
+never accounted for (it only ever matched `instanceof TYPE binding`,
+with nothing between the two). Verified `final` must be dropped
+entirely, not just the binding - `instanceof final Type` *without* a
+following binding is not valid Java either, so `final` has nothing
+left to modify if the binding alone were stripped; confirmed this
+fails under `javalang` too before shipping the fix. Rewrote
+`_PATTERN_INSTANCEOF_PATTERN` to optionally consume `final\s+` between
+`instanceof` and the type, and replaced the previous simple prefix-trim
+replacement (`_keep_group_one`) with `_keep_instanceof_and_type`, which
+reconstructs `instanceof TYPE` from two capture groups rather than
+assuming the kept text is a literal prefix of the match - true for
+the original pattern, no longer true once something optional can sit
+between the two kept pieces.
+
+**5. Re-scanned the full repo again - still crashes 5/5. Investigated
+properly rather than declaring victory on two fixes and stopping.**
+Checked every Java file in the repo, one at a time in an isolated
+subprocess so one crash cannot kill the rest of the check, for whether
+`javalang`/Tree-sitter status changed. **This is a materially bigger
+problem than the 2026-10-04 entry characterized**: upward of 15
+distinct files across `core/`, `ext/`, `client/`, and `sra/` modules
+independently need the Tree-sitter fallback and crash the native
+binding, several on their own in complete single-file isolation, not
+only in combination at scale as the original entry's bisection implied.
+Sampling several of them found a *third*, genuinely harder construct
+behind at least one (`DefaultNotificationManager.java`'s own remaining
+failure, even after the `instanceof final` fix): Java 21
+pattern-matching `switch` with **type-pattern case labels**
+(`case User user -> ...`, `case Group group -> ...`) - the case label
+itself is a type pattern with a binding, not a constant. Checked
+directly whether the already-shipped switch-statement rewrite might
+silently mishandle this (producing a wrong-but-parseable AST) before
+concluding it was out of scope: it does not - `case User user:` is not
+valid colon-style switch syntax either (colon-style switch's grammar
+has no concept of a type-pattern label at all, pre- or post-rewrite),
+so the rewrite remains a confirmed-safe no-op here too, exactly as
+designed. Fixing this construct properly would mean restructuring the
+switch's own control flow (effectively an `if/else instanceof` chain),
+not substituting one case arm's delimiter - precisely the kind of
+"needs actual understanding of the body's structure" risk the original
+module docstring was protecting against, now found to apply to a real,
+harder case, not just a hypothetical one. Not attempted.
+
+**Decision: ship the two verified-safe fixes; do not chase the full
+Syncope crash further in this pass.** The full scope (15+ independently
+crash-triggering files, some probabilistic even alone, at least one
+requiring a materially riskier rewrite than anything else in this
+preprocessor, with other files' exact triggers not yet individually
+diagnosed at all) is large enough that fully resolving it would be its
+own multi-session effort, not a continuation of "find the one trigger
+and fix it" the way the generic-annotation and first switch-statement
+fixes were. Stopping here with two real, narrow, independently-useful
+fixes shipped is more defensible than either chasing an open-ended
+investigation or reverting working fixes because they didn't solve
+everything.
+
+**Tests/adversarial checks run:** 11 new tests in
+`tests/test_modern_java_preprocessor.py`: single-statement, block, and
+`throw` arrow-case bodies; a lambda's own `->` nested inside a case
+body confirmed not to confuse body-boundary detection; a multi-label
+case confirmed left untouched while an unrelated single-label case in
+the *same* switch block is still rewritten; a switch-*expression*
+confirmed to still fail to parse before and after (the safe-no-op
+claim, verified rather than asserted); a Java 21 type-pattern case
+label confirmed to still fail to parse after the rewrite (the same
+claim for the harder construct found in point 4); text inside a string
+literal confirmed untouched; an end-to-end test reproducing the real
+crashing `ProvisioningImpl.java` shape through the full `preprocess()`
+pipeline; plus 2 new tests for the `instanceof final` fix (with and
+without generics). Full suite: 541 passed (530 + 11 new). All four
+gates clean: `black --check`, `ruff check`, `mypy`, `git diff --check`.
+Re-ran all 8 `.qa-repos` entries after both fixes: the real
+`ProvisioningImpl.java` file confirmed 5/5 clean (was 0/5 before this
+entry); genie, WebGoat, quarkus-super-heroes, and spring-petclinic-rest
+all re-confirmed byte-for-byte identical finding counts to their
+already-established baselines - zero regression from either fix.
+
+**What limitations remain:** The full Apache Syncope repo still cannot
+be scanned as a whole without the supervisor's documented exit-code-3
+fail-closed path triggering - this entry narrows two real, confirmed
+contributing triggers (now fixed) out of a materially larger set (15+)
+that remains. At least one remaining trigger (Java 21 type-pattern
+switch) is confirmed to need a genuinely riskier fix than anything
+else in this preprocessor and was deliberately not attempted. The
+single-attempt-per-file crash check used in this investigation cannot
+reliably distinguish "fixed" from "didn't happen to crash this one
+time" for files whose crash rate is itself non-deterministic (already
+established for the original `ProvisioningImpl.java` trigger) - the
+two fixes in this entry are trusted because each was verified by
+*parsing* the specific construct successfully (a deterministic,
+repeatable check), not because a single post-fix scan happened not to
+crash.
+
+**Effect on thesis chapters:** Chapter 4/5's robustness discussion
+gains a second and third concrete, root-caused native-crash fix
+alongside the 2026-10-20 genie one, plus an honest correction to the
+2026-10-04 entry's own scope: what was documented as "one trigger file,
+sensitive to overall process memory footprint" is actually "at least 15
+independently-triggering files, several probabilistic even alone, of
+at least three distinct underlying syntax shapes" - a materially more
+complete (and more sobering) characterization of this specific
+robustness limitation, found only by checking every file individually
+rather than trusting the first bisection's conclusion. This is citable
+as a second instance of the same "coverage and full-pipeline testing
+are not the same claim" lesson the 2026-10-10 Gradle entry already
+drew, now applied to a crash-risk claim rather than a feature-coverage
+one.
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed. Per Section 11, recommend a fresh session specifically check:
+(a) the safe-no-op claims for switch expressions and type-pattern case
+labels, independently re-derived rather than trusted; (b) the
+`instanceof final` fix's interaction with the existing non-`final`
+case, confirmed here but worth a second look; (c) whether continuing
+to catalogue and fix the remaining ~13+ Syncope trigger files is worth
+a dedicated future session, given the size of what point 5 above
+found, or whether documenting Apache Syncope's own full-scan limitation
+more prominently (rather than treating it as a near-miss) is the more
+honest framing going forward.

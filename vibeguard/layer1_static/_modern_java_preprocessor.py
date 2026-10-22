@@ -41,14 +41,31 @@ Current coverage, and why each one either is or isn't handled this way:
   continuation, suppressing that line break) - are interpreted before
   the standard string-literal escaping runs, the same order real
   ``javac`` resolves them in.
-- **Switch expressions / pattern-matching ``switch``** (arrow-style
-  ``case X -> ...``): deliberately **not** handled here. Converting
-  arrow-style case bodies (which can be a single expression, a block,
-  or a throw) back to colon-style ``case X: yield ...; break;`` needs
-  actual understanding of the body's structure, not a text
-  substitution - getting it wrong risks silently corrupting the AST
-  structure itself, a materially worse failure mode than a clean
-  ``PARSE_FAILED``. Remains an explicit, documented gap.
+- **Arrow-style ``switch`` cases with a single label** (``case X ->
+  stmt;``, ``case X -> { ... }``, ``case X -> throw ...;``,
+  ``default -> ...``): rewritten to colon-style (``case X: stmt;
+  break;``) rather than left unhandled. Narrower than it looks, and
+  deliberately so: a *comma-separated* multi-label case (``case A, B
+  -> ...``) is never matched by this rewrite at all (colon-style has
+  no equivalent single-label-list syntax, so expanding it correctly
+  would need real understanding of the label structure) and falls
+  through to the Tree-sitter path unchanged, exactly as before this
+  entry. The remaining risk the original, blanket version of this note
+  worried about - silently misreading a *switch expression* (one
+  whose value is assigned, returned, or passed, e.g. ``int x =
+  switch(y) { case 1 -> 5; ... };``) - was checked directly, not
+  assumed safe: ``javalang`` 0.13.0 cannot parse a switch used as an
+  expression at all, colon-style bodies included, so this rewrite is a
+  no-op there (still fails to parse, falls through to Tree-sitter,
+  exactly as before) rather than ever producing a successfully-parsed
+  but wrong AST - confirmed with `switch (y) { case 1: 5; break; ... }`
+  used as an assignment RHS, which still raises `JavaSyntaxError`.
+  Built after real-world QA (IMPLEMENTATION_LOG.md, 2026-10-22) found
+  this exact single-label switch-*statement* shape in Apache Syncope's
+  `ProvisioningImpl.java` reliably crashing the native Tree-sitter
+  binding at scale - the same risk class as the type-use-annotation
+  fix above, closed the same way (widen what javalang can parse
+  directly, rather than relying on the fallback more than necessary).
 - **Type-use annotations on generic type arguments** (JSR 308, e.g.
   ``List<@NotBlank String>``, the dominant Hibernate Validator
   field-validation pattern): the annotation(s) are stripped, leaving
@@ -71,7 +88,8 @@ from collections.abc import Callable
 _SEALED_MODIFIER_PATTERN = re.compile(r"\b(?:non-sealed|sealed)\s+")
 _PERMITS_CLAUSE_PATTERN = re.compile(r"\s+permits\s+[^{]+(?=\{)")
 _PATTERN_INSTANCEOF_PATTERN = re.compile(
-    r"(instanceof\s+[A-Za-z_][\w.]*(?:<[^>]*>)?(?:\[\])*)\s+[A-Za-z_]\w*" r"(?=\s*(?:[)&|;,?:{]|$))"
+    r"(instanceof)\s+(?:final\s+)?([A-Za-z_][\w.]*(?:<[^>]*>)?(?:\[\])*)\s+[A-Za-z_]\w*"
+    r"(?=\s*(?:[)&|;,?:{]|$))"
 )
 _TEXT_BLOCK_PATTERN = re.compile(r'"""[ \t]*\r?\n(?P<content>.*?)"""', re.DOTALL)
 _GENERIC_ANNOTATION_TRIGGER = re.compile(r"<(?=\s*@)")
@@ -204,6 +222,7 @@ def preprocess(source: str) -> str:
     """
     source = desugar_text_blocks(source)
     source = strip_generic_type_annotations(source)
+    source = desugar_arrow_style_switch_statements(source)
     source = strip_sealed_modifiers(source)
     source = strip_pattern_matching_bindings(source)
     return desugar_simple_records(source)
@@ -214,16 +233,18 @@ def _blank_out(match: re.Match[str]) -> str:
     return "\n" * match.group(0).count("\n")
 
 
-def _keep_group_one(match: re.Match[str]) -> str:
-    """Replace a match with only its first group, preserving the rest as newlines.
+def _keep_instanceof_and_type(match: re.Match[str]) -> str:
+    """Rebuild ``instanceof TYPE`` from groups 1/2, preserving newline count.
 
-    Assumes group 1 is a prefix of the full match, true for
-    ``_PATTERN_INSTANCEOF_PATTERN`` (the part being discarded - the
-    bound variable name - always comes after it).
+    Unlike a simple prefix-trim, this discards whatever sits *between*
+    ``instanceof`` and the type too (an optional ``final`` modifier on
+    the pattern variable, e.g. ``instanceof final String s``), not just
+    the trailing bound variable name - ``final`` alone, without the
+    variable it would modify, isn't valid Java either, so it must go
+    too, not just be kept alongside a dropped binding.
     """
-    kept = match.group(1)
-    discarded = match.group(0)[len(kept) :]
-    return kept + "\n" * discarded.count("\n")
+    kept = f"{match.group(1)} {match.group(2)}"
+    return kept + "\n" * match.group(0).count("\n")
 
 
 def strip_sealed_modifiers(source: str) -> str:
@@ -244,15 +265,19 @@ def strip_sealed_modifiers(source: str) -> str:
 def strip_pattern_matching_bindings(source: str) -> str:
     """Strip the bound variable from a pattern-matching ``instanceof`` check.
 
-    ``o instanceof String s`` becomes ``o instanceof String``. Safe
-    because javalang has no semantic/symbol resolution: a later
-    reference to the now-unbound variable name still parses fine (it
-    never checks whether an identifier was actually declared), and no
-    current CWE rule needs the binding itself. The (rare) case of a
-    line break between the type and the bound variable name is still
-    newline-count-safe, same as every other rewrite here.
+    ``o instanceof String s`` becomes ``o instanceof String``, and
+    ``o instanceof final String s`` (the pattern variable marked
+    ``final``, a real, found-in-the-wild shape - see
+    IMPLEMENTATION_LOG.md 2026-10-22) becomes the same thing, dropping
+    ``final`` too rather than leaving it stranded with nothing left to
+    modify. Safe because javalang has no semantic/symbol resolution: a
+    later reference to the now-unbound variable name still parses fine
+    (it never checks whether an identifier was actually declared), and
+    no current CWE rule needs the binding itself. The (rare) case of a
+    line break anywhere inside the stripped span is still newline-
+    count-safe, same as every other rewrite here.
     """
-    return _sub_outside_protected(source, _PATTERN_INSTANCEOF_PATTERN, _keep_group_one)
+    return _sub_outside_protected(source, _PATTERN_INSTANCEOF_PATTERN, _keep_instanceof_and_type)
 
 
 def _sub_outside_protected(
@@ -563,3 +588,95 @@ def _escape_for_string_literal(value: str) -> str:
         else:
             result.append(char)
     return "".join(result)
+
+
+_CASE_OR_DEFAULT_KEYWORD = re.compile(r"\bcase\b|\bdefault\b")
+_CASE_BOUNDARY_CHAR = re.compile(r"[,:]|->")
+
+
+def desugar_arrow_style_switch_statements(source: str) -> str:
+    """Rewrite a single-label arrow-style ``switch`` case to colon-style.
+
+    ``case X -> stmt;`` becomes ``case X: stmt; break;`` (likewise for
+    ``default ->`` and for a block or ``throw`` body) - see the module
+    docstring for why this is safe and deliberately narrower than it
+    looks: a comma-separated multi-label case is never matched here at
+    all, and this rewrite is a no-op (still fails to parse, falls
+    through to the Tree-sitter path unchanged) for a switch used as an
+    *expression*, since javalang cannot parse that at all regardless of
+    which case-body style is used.
+    """
+    masked = _mask_protected_regions(source)
+    pieces: list[str] = []
+    last_end = 0
+    for arrow_start, arrow_end in _find_switch_arrow_triggers(masked):
+        if arrow_start < last_end:
+            continue
+        body_end = _find_arrow_case_body_end(masked, arrow_end)
+        if body_end is None:
+            continue
+        pieces.append(source[last_end:arrow_start])
+        pieces.append(":")
+        pieces.append(source[arrow_end:body_end])
+        pieces.append(" break;")
+        last_end = body_end
+    pieces.append(source[last_end:])
+    return "".join(pieces)
+
+
+def _find_switch_arrow_triggers(masked: str) -> list[tuple[int, int]]:
+    """Find each genuine single-label switch-case arrow's (start, end).
+
+    Scans forward from every ``case``/``default`` keyword (both are
+    reserved words - unambiguous wherever they appear in valid Java) to
+    whichever of ``,``/``:``/``->`` comes first. A comma means a multi-
+    label case (left untouched - colon-style has no equivalent single-
+    label-list syntax); a colon means it is already colon-style
+    (nothing to do); only an arrow found first is a trigger.
+    """
+    triggers: list[tuple[int, int]] = []
+    for keyword in _CASE_OR_DEFAULT_KEYWORD.finditer(masked):
+        boundary = _CASE_BOUNDARY_CHAR.search(masked, keyword.end())
+        if boundary is not None and boundary.group() == "->":
+            triggers.append((boundary.start(), boundary.end()))
+    return triggers
+
+
+def _find_arrow_case_body_end(masked: str, body_start: int) -> int | None:
+    """Find the index just past an arrow-case body, or ``None`` if unclear.
+
+    A block body (``{ ... }``) ends at its own matching ``}``. Anything
+    else (a single statement, a ``throw``) ends at the first ``;`` found
+    at bracket depth 0 - tracking ``(``/``[``/``{`` depth so a nested
+    lambda's own ``->`` or a ``for(init; cond; update)``'s own
+    semicolons are never mistaken for the body's own terminator. Returns
+    ``None`` on anything unexpected (e.g. a closing bracket with no
+    matching open one) rather than guessing.
+    """
+    index = body_start
+    length = len(masked)
+    while index < length and masked[index] in " \t\r\n":
+        index += 1
+    if index < length and masked[index] == "{":
+        depth = 1
+        index += 1
+        while index < length and depth > 0:
+            if masked[index] == "{":
+                depth += 1
+            elif masked[index] == "}":
+                depth -= 1
+            index += 1
+        return index if depth == 0 else None
+    depth = 0
+    while index < length:
+        char = masked[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            if depth == 0:
+                return None
+            depth -= 1
+        elif char == ";" and depth == 0:
+            return index + 1
+        index += 1
+    return None
