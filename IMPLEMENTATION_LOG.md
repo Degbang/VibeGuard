@@ -12346,3 +12346,97 @@ unrelated compound word) - not searched for systematically, only
 real-world scanning actually surfaced a collision for; (b) the still-
 open message/property-key-valued constant shape; (c) CWE-287/CWE-1035
 review across the seven-repo sweep, not yet started.
+
+## [2026-10-22] - Fixed the other remaining CWE-798 shape (partially): three of four message/property-key-valued constants
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** The previous entry's own remaining open item:
+`xs2a-adapter`'s credential-keyword-named constants holding a free-
+text message or a URL path/property-key name, not secret material -
+`INVALID_CREDENTIALS_TYPE_MESSAGE`, `TOKEN_ENDPOINT`,
+`SANTANDER_TOKEN_URL_PROPERTY`, `VERLAG_API_KEY_VALUE`.
+
+**What we actually did / found:** Checked each finding's *last word*
+(via the existing `last_word` helper) against `_REFERENCE_SUFFIXES` -
+the existing, already-proven mechanism for exactly this category ("a
+name describing a reference to a secret, not the material itself").
+Three of the four had a last word not yet in that list but squarely
+fitting its existing rationale: `TOKEN_ENDPOINT` -> "endpoint" (a URL
+locator, the same category "url"/"uri" are already in the list for),
+`SANTANDER_TOKEN_URL_PROPERTY` -> "property" (a config-key identifier,
+the same category "parameter" is already in the list for),
+`INVALID_CREDENTIALS_TYPE_MESSAGE` -> "message" (human-readable error
+text, an extremely common, recognizable Java naming convention). The
+fourth, `VERLAG_API_KEY_VALUE` -> "value", is deliberately **not**
+fixed this way: "value" is not a safe addition - checked directly
+across the real-world evaluation corpus and confirmed WebGoat's own
+`secretValue = "..."` finding (a genuine true positive, a real
+hardcoded secret in a field literally named for holding one) would be
+wrongly suppressed by adding it. `VERLAG_API_KEY_VALUE` happens to
+hold a property-key name despite its own confusing "_VALUE" naming,
+but that is this one codebase's specific, misleading choice, not a
+pattern safe to generalize from.
+
+**Fix:** Added `"endpoint"`, `"property"`, `"message"` to
+`_REFERENCE_SUFFIXES` in `cwe_798.py`. Checked regression risk across
+the entire corpus before adding, not after: grepped every currently-
+flagged CWE-798 finding's identifier (fresh dumps across all seven
+other `.qa-repos` entries plus the confirmed-zero Apache Syncope
+count) and confirmed none of them end in any of these three words
+except the exact three findings being fixed.
+
+**Why:** Confirmed directly: the three target findings are gone from
+`xs2a-adapter`'s CWE-798 list; the other two (`CREDENTIALS_JSON_BODY`,
+a different root cause entirely - a JSON template string with format
+placeholders, not a naming-convention issue at all; and
+`VERLAG_API_KEY_VALUE`, deliberately left as-is per the reasoning
+above) are untouched. Re-confirmed WebGoat's `secretValue` finding
+survives unchanged, and that every other repo's finding count is
+identical to before this fix (122/5/20/1/17/225 for
+genie/quarkus/realworld/petclinic-rest/petclinic-microservices/webgoat
+respectively) - the three additions are provably inert everywhere
+except the three real findings they were built for.
+
+**Tests/adversarial checks run:** 4 new tests in `tests/
+test_cwe_798.py`:
+`test_detect_in_java_does_not_flag_an_endpoint_path_constant`,
+`test_detect_in_java_does_not_flag_a_property_key_name_constant`,
+`test_detect_in_java_does_not_flag_an_error_message_constant` (the
+three real target shapes), and
+`test_detect_in_java_still_flags_a_credential_value_constant_despite_new_suffixes`
+(the negative case: WebGoat's own real `secretValue` shape must stay
+flagged, pinning down that "value" was deliberately *not* added).
+Full suite: 590 passed (586 + 4). All four gates clean: `black
+--check` (one real reformat), `ruff check`, `mypy`, `git diff
+--check`.
+
+**What limitations remain:** `CREDENTIALS_JSON_BODY` and
+`VERLAG_API_KEY_VALUE` remain open, both deliberately - the former
+needs a value-shape-based fix (detecting a JSON template with format
+placeholders), not a name-suffix one, which is a different kind of
+mechanism entirely and out of scope for this entry; the latter has no
+safe, generalizable naming signal at all, confirmed by the WebGoat
+counter-example above. CWE-287 and CWE-1035 have not yet been
+reviewed across the seven-repo sweep - this entry closed out the
+CWE-798 review (four distinct false-positive patterns found and
+fixed this session: exception constructors, "tokenize", and now
+these three reference-suffix additions), not CWE-287/1035.
+
+**Effect on thesis chapters:** A clean illustration for Chapter 3/5
+of this project's "narrowest sufficient fix, checked against the
+whole corpus before shipping" discipline cutting both ways in the
+same entry: three suffixes added because they're safe and clearly
+generalize from the existing mechanism's own stated rationale, one
+left out specifically *because* checking the corpus first found a
+real counter-example that would have made a broader fix wrong, not
+just unnecessary.
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed. Per Section 11, recommend a fresh session check: (a)
+whether `CREDENTIALS_JSON_BODY`'s JSON-template-placeholder shape is
+worth a dedicated, separately-scoped fix; (b) whether any other
+`_REFERENCE_SUFFIXES` candidate exists in the broader CREDENTIAL_KEYWORDS
+vocabulary not yet searched for; (c) CWE-287/CWE-1035 review across
+the seven-repo sweep - the clear next item, not started in this
+session despite being named as open for several entries now.

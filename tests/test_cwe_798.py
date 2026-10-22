@@ -882,6 +882,73 @@ def test_detect_in_java_does_not_flag_an_oauth2_client_secret_field_name_constan
     assert detect_in_java(result) == ()
 
 
+# Found scanning xs2a-adapter's real OAuth2 adapters
+# (.qa-repos/xs2a-adapter-20261010): a constant whose name ends in
+# "...Endpoint"/"...Property"/"...Message" holds a locator/identifier
+# for where to find a secret, or human-readable error text - not the
+# secret material itself - the same category "...Url"/"...Name"
+# already in _REFERENCE_SUFFIXES exist for.
+def test_detect_in_java_does_not_flag_an_endpoint_path_constant(tmp_path: Path) -> None:
+    java_file = tmp_path / "IngOauth2Api.java"
+    java_file.write_text(
+        "public class IngOauth2Api {\n"
+        '    private static final String TOKEN_ENDPOINT = "/oauth2/token";\n'
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    assert detect_in_java(result) == ()
+
+
+def test_detect_in_java_does_not_flag_a_property_key_name_constant(tmp_path: Path) -> None:
+    java_file = tmp_path / "SantanderOauth2Service.java"
+    java_file.write_text(
+        "class SantanderOauth2Service {\n"
+        "    private static final String SANTANDER_TOKEN_URL_PROPERTY ="
+        ' "santander.token.url";\n'
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    assert detect_in_java(result) == ()
+
+
+def test_detect_in_java_does_not_flag_an_error_message_constant(tmp_path: Path) -> None:
+    java_file = tmp_path / "CrealogixRequestResponseHandlers.java"
+    java_file.write_text(
+        "public class CrealogixRequestResponseHandlers {\n"
+        "    public static final String INVALID_CREDENTIALS_TYPE_MESSAGE ="
+        " \"Authorization header credentials type is invalid. 'Bearer' type is expected\";\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    assert detect_in_java(result) == ()
+
+
+def test_detect_in_java_still_flags_a_credential_value_constant_despite_new_suffixes(
+    tmp_path: Path,
+) -> None:
+    """The three additions above must not widen into a blanket
+    exception - a real secret stored in a field whose name happens to
+    share a different last word must stay flagged, and "value"/"key"
+    (deliberately not added) must keep catching exactly what they
+    already did: WebGoat's own real ``secretValue`` shape."""
+    java_file = tmp_path / "SampleAttack.java"
+    java_file.write_text(
+        "public class SampleAttack {\n"
+        '    private static final String secretValue = "hunter2";\n'
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    assert {f.identifier for f in detect_in_java(result)} == {"secretValue"}
+
+
 def test_detect_in_java_still_flags_a_bare_keyword_self_referential_constant(
     tmp_path: Path,
 ) -> None:

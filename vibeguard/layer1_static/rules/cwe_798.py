@@ -70,9 +70,24 @@ CWE_ID = "CWE-798"
 # configure which HTTP form field name to read a credential from, not a
 # credential value - the method name is a reference to a slot, exactly
 # the same category this suffix list already exists for, not a one-off
-# special case. Deliberately excludes words like "key" that are
-# themselves part of a real credential-shaped name (e.g. "secretKey"
-# must still match).
+# special case. "endpoint" and "property" were added scanning
+# xs2a-adapter (IMPLEMENTATION_LOG.md 2026-10-22): ``TOKEN_ENDPOINT =
+# "/oauth2/token"`` and ``SANTANDER_TOKEN_URL_PROPERTY =
+# "santander.token.url"`` hold a URL path and a property-key name
+# respectively - a locator/identifier for where to find a secret, not
+# the secret itself, the exact same category "url"/"name" above are
+# already in this list for. "message" was added in the same session:
+# ``INVALID_CREDENTIALS_TYPE_MESSAGE = "Authorization header
+# credentials type is invalid..."`` holds human-readable error text,
+# not material - a name ending in "...Message" is an extremely common,
+# recognizable Java convention for exactly that. Checked directly, not
+# assumed, that none of these three additions collide with any
+# currently-flagged genuine finding anywhere in this project's real-
+# world evaluation corpus. Deliberately excludes words like "key" and
+# "value" that are themselves part of a real credential-shaped name
+# (e.g. "secretKey"/"secretValue" must still match - WebGoat's own
+# ``secretValue`` finding is a genuine true positive that a "value"
+# addition would have wrongly suppressed).
 _REFERENCE_SUFFIXES = frozenset(
     {
         "name",
@@ -86,6 +101,9 @@ _REFERENCE_SUFFIXES = frozenset(
         "url",
         "secrets",
         "parameter",
+        "endpoint",
+        "property",
+        "message",
     }
 )
 
