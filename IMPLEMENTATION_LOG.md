@@ -11970,3 +11970,155 @@ fix investigation, recommend the student treat this as low-risk enough
 to mark the whole investigation frozen without a third review round -
 but that is the student's call to make, not asserted unilaterally
 here.
+
+## [2026-10-22] - Ninth real-world repository's CWE-798 findings reviewed; one real false-positive pattern found and fixed (exception constructors)
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** With the Apache Syncope native-crash
+investigation closed, Section 7's own next-work item - continuing
+precision/recall evaluation against the other real, independently-
+maintained `.qa-repos` entries - was picked up. First step: a fresh
+Layer 1 crash/fallback sweep across all seven other entries (genie,
+quarkus-super-heroes, the RealWorld backend, spring-petclinic-rest,
+spring-petclinic-microservices, WebGoat, xs2a-adapter - Apache Syncope
+itself being the eighth) to confirm none of today's Syncope-specific
+fixes were masking a problem elsewhere, before moving on to actual
+finding-quality review.
+
+**What we actually did / found:**
+
+**1. Zero crashes across all ~2,560 Java files in the other seven
+repos.** Confirms today's native-crash fixes were correctly scoped to
+Apache Syncope's specific scale/complexity, not a latent gap
+elsewhere. Some files still need the Tree-sitter fallback (5-9 per
+repo in several of them) - expected and fine per the two-parser
+design; only an actual crash would be a problem, and there were none.
+
+**2. Moved to finding-quality review (real CWE-798/284/20/287/1035
+findings, not just parse status) - started with CWE-798 across all
+seven repos, since it's historically the most false-positive-prone
+category in this project's own history.** Most repos' findings held
+up as genuine true positives on inspection, not VibeGuard bugs:
+`spring-petclinic-microservices`'s 17 CWE-284 "no authorization"
+findings are correct - confirmed the repo has *zero* Spring Security
+dependency or configuration anywhere, so "no auth annotation" really
+does mean no auth; `quarkus-super-heroes`'s
+`QUARKUS_LIVE_RELOAD_PASSWORD=supersecretquarkuspassword` and
+`spring-boot-realworld`'s `jwt.secret=<88-char random string>` are
+both real, committed hardcoded secrets, not false positives.
+
+**3. `xs2a-adapter` (an adorsys/xs2a-adapter banking-API client,
+real-world findings never before reviewed in this log) surfaced a
+genuine, previously-undocumented false-positive pattern distinct from
+the two already-fixed ones (OAuth2 protocol field names,
+2026-10-20; self-referential enum-style constants, dated earlier) -
+constructing an *exception* whose class name happens to contain a
+credential keyword as a substring:**
+```java
+if (StringUtils.isEmpty(psd2TokenUrl)) {
+    throw new AccessTokenException("PSD2 Token URL is not provided");
+}
+```
+`_check_class_creator` (and its Tree-sitter-path twin,
+`_check_tree_sitter_object_creation`) flagged this because
+"AccessTokenException" contains "Token" as a substring, treating the
+constructor's string argument - an error *message* - as if it were a
+hardcoded credential value. Found a second real instance in the same
+repo, a different adapter module:
+`throw new PsuPasswordEncodingException("...")`. Confirmed this is
+genuinely distinct from both prior CWE-798 false-positive fixes (not
+a protocol-field-name case, not a self-referential-constant case) -
+an exception constructor's argument is categorically never credential
+material, for any `Throwable` subclass, regardless of what the class
+is named.
+
+Found two further, *different* false-positive shapes in the same
+repo during the same review pass, explicitly scoped **out** of this
+fix at the student's direction (narrowest option chosen over fixing
+all three at once): a credential keyword matching inside an unrelated
+word (`tokenizeToStringArray`, "token" inside "tokenize" - a string-
+splitting utility, not a credential), and credential-keyword-named
+constants holding a free-text error message
+(`INVALID_CREDENTIALS_TYPE_MESSAGE = "Authorization header..."`) or a
+URL path / property-key name used to *look up* a secret elsewhere,
+not the secret itself (`TOKEN_ENDPOINT = "/oauth2/token"`,
+`SANTANDER_TOKEN_URL_PROPERTY = "santander.token.url"`,
+`VERLAG_API_KEY_VALUE = "verlag.apikey.value"`). Logged here as open,
+not fixed - a decision the student made explicitly, not a judgment
+call made unilaterally.
+
+**Fix:** Added `_is_exception_type_name(type_name) -> bool` - a
+suffix check (`type_name.endswith("Exception")`), not a semantic/
+type-hierarchy lookup, since `javalang` has no symbol resolution and
+"Exception" is Java's own near-universal naming convention for this
+(every JDK/Spring/project exception class ends in it, by convention
+alone). Wired into both `_check_class_creator` (javalang path) and
+`_check_tree_sitter_object_creation` (Tree-sitter path), per this
+project's standing rule that every Java-source CWE rule change must
+support both parser paths, not just the primary one.
+
+**Why:** Confirmed directly, not assumed, that the fix is correctly
+scoped as a *suffix* check, not a broad "contains Exception" ban: a
+genuinely credential-holding class whose name merely contains
+"Exception" elsewhere (not as the suffix) must still be caught -
+tested with a constructed `ExceptionalPassword("hunter2")`, confirmed
+still flagged. Re-ran the real target file
+(`CrealogixEmbeddedPreAuthorisationService.java`) and confirmed both
+`AccessTokenException` findings are gone while the file's one
+remaining, explicitly-out-of-scope finding (`CREDENTIALS_JSON_BODY`)
+is untouched. Checked regression risk across the *entire* corpus, not
+just the one target repo: grepped all `.qa-repos` entries for every
+file constructing a credential-keyword-named exception (16 real
+files, mostly in Apache Syncope's own authentication/password-policy
+code) and confirmed Apache Syncope has *zero* CWE-798 findings either
+before or after this fix - nothing to regress there. Re-dumped raw
+CWE-798 findings for all seven other repos after the fix: identical
+finding sets in six of them (byte-for-byte unchanged), and exactly the
+two exception-class entries gone from `xs2a-adapter`'s list, nothing
+else changed.
+
+**Tests/adversarial checks run:** 3 new tests in `tests/
+test_cwe_798.py`:
+`test_detect_in_java_does_not_flag_an_exception_constructor` (the real
+target shape, javalang path),
+`test_detect_in_java_does_not_flag_an_exception_constructor_tree_sitter_fallback`
+(the same shape forced onto the Tree-sitter path via a record with a
+non-empty body, the established technique this file already uses for
+its other `_tree_sitter_fallback`-suffixed tests), and
+`test_detect_in_java_still_flags_a_credential_constructor_ending_in_exception_like_substring`
+(the negative case: a genuinely credential-holding class,
+`ExceptionalPassword`, whose name contains "Exception" as a prefix
+rather than a suffix, must still be flagged - confirms the exclusion
+is a suffix check, not a blanket substring ban). Full suite: 579
+passed (576 + 3). All four gates clean: `black --check` (one real
+reformat), `ruff check` (one real line-length violation, fixed by the
+same reformat), `mypy`, `git diff --check`.
+
+**What limitations remain:** The two explicitly-deferred xs2a-adapter
+false-positive shapes (the `tokenize` word-boundary issue; message/
+property-key-valued credential-named constants) remain open, logged
+above as candidates, not silently dropped. The broader CWE-284/CWE-20/
+CWE-287/CWE-1035 findings across genie (211) and WebGoat (225) -
+the two largest finding sets - have not yet been reviewed for
+precision/recall in this pass; only CWE-798 across all seven repos
+was covered this entry.
+
+**Effect on thesis chapters:** A third, distinct CWE-798 false-
+positive pattern for Chapter 4/5 (after the OAuth2-protocol-field-name
+and self-referential-constant ones), found via the same "scan a real,
+independently-maintained repository and read what actually gets
+flagged" methodology that found both prior ones - continued evidence
+for Chapter 3's case that this evaluation track, not synthetic test
+fixtures alone, is where this tool's remaining real gaps get found.
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed. Per Section 11, recommend a fresh session check: (a) the
+suffix-check's own edge cases (an exception class with no "Exception"
+suffix at all, e.g. a legacy `FooError` or `BarFault` naming
+convention - out of scope for this fix, which only targeted the
+actual shape found); (b) the two explicitly-deferred false-positive
+shapes in the same repo, to decide whether either is worth a scoped
+fix of its own; (c) continuing the CWE-284/20/287/1035 review across
+the remaining, larger finding sets (genie, WebGoat) this entry did not
+reach.

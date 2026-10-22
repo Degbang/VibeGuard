@@ -407,6 +407,76 @@ def test_detect_in_java_finds_secret_passed_to_credential_constructor(
     assert findings[0].redacted_value == "h*****2"
 
 
+def test_detect_in_java_does_not_flag_an_exception_constructor(tmp_path: Path) -> None:
+    """A constructed exception's string argument is a human-readable
+    message, never credential material - found scanning xs2a-adapter
+    (IMPLEMENTATION_LOG.md 2026-10-22):
+    ``throw new AccessTokenException("PSD2 Token URL is not provided")``
+    was flagged because "AccessTokenException" contains the credential
+    keyword "Token" as a substring, even though it is an exception
+    class, not a credential-holding one."""
+    java_file = tmp_path / "TokenGuard.java"
+    java_file.write_text(
+        "public class TokenGuard {\n"
+        "    void check(String url) {\n"
+        "        if (url.isEmpty()) {\n"
+        '            throw new AccessTokenException("PSD2 Token URL is not provided");\n'
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    findings = detect_in_java(result)
+    assert findings == ()
+
+
+def test_detect_in_java_does_not_flag_an_exception_constructor_tree_sitter_fallback(
+    tmp_path: Path,
+) -> None:
+    java_file = tmp_path / "TokenGuard.java"
+    java_file.write_text(
+        "public record TokenGuard(String username) {\n"
+        "    public TokenGuard { username = username.trim(); }\n"
+        "    void check(String url) {\n"
+        "        if (url.isEmpty()) {\n"
+        '            throw new PsuPasswordEncodingException("encoding failed");\n'
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+    assert result.tree_sitter is not None
+
+    findings = detect_in_java(result)
+    assert findings == ()
+
+
+def test_detect_in_java_still_flags_a_credential_constructor_ending_in_exception_like_substring(
+    tmp_path: Path,
+) -> None:
+    """The exclusion is a suffix check (ends with "Exception"), not a
+    broad substring ban - a genuinely credential-holding type must
+    still be caught even if "Exception" appears elsewhere in its name."""
+    java_file = tmp_path / "ExceptionalCredential.java"
+    java_file.write_text(
+        "public class ExceptionalCredential {\n"
+        "    void configure() {\n"
+        '        new ExceptionalPassword("hunter2");\n'
+        "    }\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    findings = detect_in_java(result)
+    assert [(finding.identifier, finding.line) for finding in findings] == [
+        ("ExceptionalPassword", 3)
+    ]
+
+
 def test_detect_in_java_does_not_flag_safe_call_site_values(tmp_path: Path) -> None:
     java_file = tmp_path / "SafeCallSiteSecret.java"
     java_file.write_text(

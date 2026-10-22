@@ -363,7 +363,7 @@ def _check_tree_sitter_object_creation(
     if type_node is None:
         return None
     type_name = ts_node_text(source, type_node)
-    if not _is_credential_name(type_name):
+    if _is_exception_type_name(type_name) or not _is_credential_name(type_name):
         return None
     for argument in reversed(_tree_sitter_arguments(node)):
         value = _tree_sitter_call_literal_value(source, argument)
@@ -627,7 +627,11 @@ def _check_annotation(file_path: Path, node: javalang.tree.Annotation) -> Findin
 
 def _check_class_creator(file_path: Path, node: javalang.tree.ClassCreator) -> Finding | None:
     type_name = _javalang_type_name(node.type)
-    if type_name is None or not _is_credential_name(type_name):
+    if (
+        type_name is None
+        or _is_exception_type_name(type_name)
+        or not _is_credential_name(type_name)
+    ):
         return None
     for argument in reversed(node.arguments):
         value = _call_literal_value(argument)
@@ -814,6 +818,25 @@ def _is_credential_name(name: str) -> bool:
     if not is_credential_name(name):
         return False
     return last_word(name) not in _REFERENCE_SUFFIXES
+
+
+def _is_exception_type_name(type_name: str) -> bool:
+    """Whether a constructed type is, by Java naming convention, an exception.
+
+    A constructor call's string argument is a human-readable message for
+    any ``Throwable`` subclass, never credential material - found
+    scanning xs2a-adapter (IMPLEMENTATION_LOG.md 2026-10-22):
+    ``throw new AccessTokenException("PSD2 Token URL is not provided")``
+    was flagged because "AccessTokenException" contains the credential
+    keyword "Token" as a substring, even though it is an exception
+    class, not a credential-holding one. Checked by suffix, not a
+    semantic/type-hierarchy lookup - javalang has no symbol resolution,
+    and "Exception" is Java's own essentially-universal naming
+    convention for this (every JDK/Spring/project exception class ends
+    in it), so a suffix check is both safe and sufficient here, without
+    needing to actually resolve whether the type extends ``Throwable``.
+    """
+    return type_name.endswith("Exception")
 
 
 # Bare credential keywords that are *also* a standard, publicly-defined
