@@ -11516,3 +11516,146 @@ supporting records with a body, rather than folding it into this
 switch/reference-focused investigation; (c) the broader open question
 the fourth entry already posed, still not resolved: whether to pursue
 the remaining Syncope trigger files further at all.
+
+## [2026-10-22] - Sixth and seventh preprocessor fixes, same session: array-typed pattern-match arms and generic method reference qualifiers; full characterization of all remaining Syncope crash files
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** The fifth entry's own fresh full-tree sweep
+(after it was committed) showed the crash count had moved from 14 to
+8, with the caveat already logged repeatedly in this investigation
+that a single-attempt sweep is not a fully reliable delta on its own.
+The student was asked explicitly whether to stop the Syncope
+investigation here, look at a couple more of the 8, or fully
+characterize all 8 - and chose full characterization.
+
+**What we actually did / found:** Got `javalang`'s own syntax-error
+location (`e.description`/`e.at`) for all 8 remaining files, the same
+discipline used throughout this investigation rather than pattern-
+matching on "it crashes" alone. This found **four** distinct outcomes,
+not one uniform cause:
+
+1. **Three files are the same already-documented, deliberate scope
+   boundary - a switch used as an *expression*:**
+   `AbstractJPAAnySearchDAO.java` (`return switch (...) { ... };`),
+   `AbstractJPARealmSearchDAO.java` (same shape), and
+   `AbstractPropagationTaskExecutor.java` (`result = switch (...) {
+   ... };`). `javalang` 0.13.0 has no grammar for switch-as-expression
+   at all, confirmed repeatedly earlier in this same investigation
+   (the module docstring's very first switch-related note, predating
+   this session, already says so) - not a new gap, a new count of how
+   many real files hit an old, known one.
+2. **One file is the same already-documented, deliberate non-empty-
+   record-body exclusion** (already covered by the fifth entry):
+   `AuthDataAccessor.java`.
+3. **Two files needed `ElasticsearchRealmSearchDAO.java`/
+   `OpenSearchRealmSearchDAO.java` - also switch-as-expression**,
+   confirmed by reading both directly rather than assuming they match
+   the first group from the file list alone (`FieldValue fieldValue =
+   switch (value) { ... };`). Folded into outcome 1's count above (five
+   files total hit the switch-expression boundary, not three).
+4. **Two files needed genuinely new, fixable constructs - the actual
+   subject of this entry:**
+   - `AbstractAnyMatchDAO.java`: a type-pattern switch arm whose type
+     is itself an *array* type (`case byte[] bytea -> ...`). The
+     fourth entry's type-pattern-arm matcher had no array-dimension
+     support at all, so it bailed the *whole* switch (one unmatched arm
+     bails everything, by design) - and the constant-label rewrite then
+     independently (and safely, per its own already-established
+     disjointness from the type-pattern rewrite) rewrote every *other*
+     arrow in that same switch anyway, producing a safe no-op rather
+     than a crash, but still not a working parse. Fixed by widening
+     `_TYPE_PATTERN_ARM`'s regex to accept a trailing `(?:\[\])*` run,
+     reusing the exact array-dimension syntax the pattern-matching-
+     `instanceof` stripper already supports - confirmed directly (not
+     assumed) that the resulting `instanceof byte[] bytea` text, once
+     that already-tested stripper removes the binding, parses as
+     `instanceof byte[]` cleanly.
+   - `JPATaskDAO.java`: `Task<?>::getKey` - a method reference
+     qualified by a *generic* type. Confirmed directly this is
+     unrelated to the fifth entry's array-constructor-reference fix:
+     a plain, non-generic qualifier (`Task::getKey`) already parses
+     fine, and the failure is specifically about the generic argument
+     list, not about arrays at all (no `[]` anywhere in this
+     construct) - confirmed further that it is not even specific to
+     wildcards (`Task<String>::getKey` fails identically) and affects
+     constructor references too (`Task<String>::new`). Implemented
+     `strip_generic_method_reference_qualifiers`: drops the `<...>`
+     span whenever its closing `>` is immediately (modulo whitespace)
+     followed by `::` - unambiguous Java, the same reasoning already
+     used for the existing type-use-annotation stripper's `<@` trigger.
+     Safe for the same standing reason every binding/annotation-
+     dropping rewrite in this module is: no semantic resolution, no
+     CWE rule reads a method reference's generic type witness.
+
+**Why:** Confirmed both real target files now parse directly via
+`javalang` (not merely "no longer crash" - an actual successful parse,
+checked the same deterministic way as every fix in this investigation).
+Checked regression risk beyond the two target files directly, not
+assumed: grepped all 8 `.qa-repos` entries for each new trigger pattern
+separately. The generic-method-reference pattern (`<...>::`) has zero
+occurrences anywhere outside `JPATaskDAO.java` itself across every repo
+checked - a guaranteed no-op elsewhere. The array-typed pattern-match
+arm shape has exactly one occurrence total, in the one file already
+fixed - also a guaranteed no-op elsewhere, for now.
+
+**Tests/adversarial checks run:** 9 new tests in `tests/
+test_modern_java_preprocessor.py`: 3 for the array-type arm widening -
+the real two-arm shape (`String`/`byte[]`) confirmed to rewrite to an
+`instanceof byte[] bytea` chain; a qualified generic array type
+(`java.util.List<String>[] items`) confirmed too; an end-to-end test
+reproducing the real crashing file's three-arm shape through the full
+`preprocess()` pipeline. 6 for the generic-method-reference stripper -
+a wildcard qualifier; a named-type-argument qualifier on a constructor
+reference (`Task<String>::new`, confirming this is not wildcard-
+specific); a plain, non-generic qualifier confirmed left untouched (the
+rewrite's negative case); a bare `<`/`>` comparison pair with no
+following `::` confirmed never mistaken for a qualifier; string-literal
+text left untouched; and an end-to-end test reproducing the real
+crashing file's actual shape. Full suite: 572 passed (563 + 9). All
+four gates clean: `black --check`, `ruff check`, `mypy`, `git diff
+--check`.
+
+**What limitations remain:** With this entry, **every one of the 8
+files** the fourth entry's sweep found crashing now has a known,
+confirmed cause - none remain unidentified. Two are fixed here, one
+was fixed by the fifth entry's own two findings, and five are
+confirmed instances of already-documented, deliberate scope exclusions
+(switch-as-expression, ×5 files; non-empty record body, ×1 file -
+`AuthDataAccessor.java` already covered by the fifth entry's count).
+A full-tree Apache Syncope sweep with all seven fixes in place has not
+been re-run as this entry is written; it will be reported to the
+student directly, the same way the fifth entry's own sweep was,
+rather than guessed at here. Switch-as-expression support, if ever
+pursued, would be a *materially* bigger undertaking than anything
+shipped in this investigation (restructuring the surrounding statement
+itself - a `return`, an assignment, a field initializer - not just the
+switch's own body), explicitly out of scope for this session and not
+recommended to start without a dedicated planning pass of its own.
+
+**Effect on thesis chapters:** For Chapter 4/5: a complete, honest
+accounting of a real third-party codebase's native-crash surface - not
+"mostly fixed, some unknowns remain" but "every cause identified, N
+fixed, M an explicit, already-justified scope boundary." That
+distinction (a confirmed scope boundary vs. an unidentified gap) is
+itself a citable methodological point for Chapter 3's discussion of
+why `javalang` was kept as the primary parser rather than migrated
+away from: the *recurring* causes turned out to be a small, countable
+set (switch expressions, record bodies, and five independent but
+narrow syntax gaps), not an open-ended tail of unrelated failures.
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed. Per Section 11, recommend a fresh session check: (a) the
+array-type arm widening's own edge cases (a multi-dimensional array
+type pattern, `case byte[][] b -> ...`, not confirmed against any real
+file in this investigation, only reasoned to be covered by the same
+`(?:\[\])*` the instanceof-stripper already handles); (b) the generic-
+method-reference stripper's interaction (confirmed independent, not
+assumed) with the fifth entry's array-constructor-reference fix, since
+both now touch `::`-adjacent syntax in the same `preprocess()` pass;
+(c) whether the five switch-as-expression files and the explicit
+decision not to pursue that support are acceptable to state as a
+permanent limitation in the thesis, or whether a future, separately-
+scoped session should attempt it; (d) the fresh full-tree sweep this
+entry did not re-run before being written, which the student should
+expect to see reported directly once it completes.

@@ -15,6 +15,7 @@ from vibeguard.layer1_static._modern_java_preprocessor import (
     desugar_text_blocks,
     desugar_type_pattern_switch_statements,
     preprocess,
+    strip_generic_method_reference_qualifiers,
     strip_generic_type_annotations,
     strip_pattern_matching_bindings,
     strip_sealed_modifiers,
@@ -887,6 +888,75 @@ def test_type_pattern_switch_lets_javalang_parse_the_real_crashing_file() -> Non
     javalang.parse.parse(preprocess(source))
 
 
+def test_type_pattern_switch_with_array_type_arm_is_rewritten() -> None:
+    """A type pattern's type may itself be an array type (``case byte[]
+    bytea -> ...``) - the real Apache Syncope shape (IMPLEMENTATION_LOG.md
+    2026-10-22): without array-dimension support in the type-pattern arm
+    matcher, this bailed the whole switch, and the constant-label
+    rewrite then independently (and safely, but uselessly) rewrote
+    every arrow in it anyway."""
+    source = (
+        "class X {\n"
+        "    void f(Object anyAttrValue) {\n"
+        "        switch (anyAttrValue) {\n"
+        "            case String aString ->\n"
+        "                System.out.println(aString);\n"
+        "            case byte[] bytea ->\n"
+        "                System.out.println(bytea);\n"
+        "            default -> {\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_type_pattern_switch_statements(source)
+
+    assert "instanceof byte[] bytea" in rewritten
+    javalang.parse.parse(preprocess(source))
+
+
+def test_type_pattern_switch_with_qualified_array_type_arm_is_rewritten() -> None:
+    source = (
+        "class X {\n"
+        "    void f(Object a) {\n"
+        "        switch (a) {\n"
+        "            case java.util.List<String>[] items ->\n"
+        "                System.out.println(items);\n"
+        "            default -> {\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_type_pattern_switch_statements(source)
+
+    assert "instanceof java.util.List<String>[] items" in rewritten
+    javalang.parse.parse(preprocess(source))
+
+
+def test_type_pattern_switch_lets_javalang_parse_the_real_array_type_crashing_file() -> None:
+    """End-to-end proof this closes the real crash-risk gap it was built
+    for: the actual shape from Apache Syncope's `AbstractAnyMatchDAO.java`
+    (IMPLEMENTATION_LOG.md 2026-10-22)."""
+    source = (
+        "class X {\n"
+        "    void f(Object anyAttrValue, java.util.List<Object> anyAttrValues) {\n"
+        "        switch (anyAttrValue) {\n"
+        "            case String aString ->\n"
+        "                anyAttrValues.getFirst().setStringValue(aString);\n"
+        "            case Long aLong ->\n"
+        "                anyAttrValues.getFirst().setLongValue(aLong);\n"
+        "            case byte[] bytea ->\n"
+        "                anyAttrValues.getFirst().setBinaryValue(bytea);\n"
+        "            default -> {\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    javalang.parse.parse(preprocess(source))
+
+
 def test_multi_label_constant_case_block_body_is_rewritten() -> None:
     """``case A, B -> { ... }`` becomes ``case A: case B: { ... } break;``.
 
@@ -1139,6 +1209,78 @@ def test_array_constructor_reference_lets_javalang_parse_the_real_crashing_file(
         "            value = values.get(0);\n"
         "        }\n"
         "        return value;\n"
+        "    }\n"
+        "}\n"
+    )
+    javalang.parse.parse(preprocess(source))
+
+
+def test_generic_method_reference_wildcard_qualifier_is_stripped() -> None:
+    """``Task<?>::getKey`` has no javalang grammar at all - a plain,
+    non-generic qualifier (``Task::getKey``) already parses fine, so
+    this is specifically about the generic-argument form."""
+    source = (
+        "class X {\n"
+        "    void f(java.util.List<Object> values) {\n"
+        "        values.stream().map(Task<?>::getKey).forEach(System.out::println);\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = strip_generic_method_reference_qualifiers(source)
+    tree = javalang.parse.parse(rewritten)
+
+    assert tree.types[0].name == "X"
+    assert "Task::getKey" in rewritten
+    assert "<?>" not in rewritten
+
+
+def test_generic_method_reference_named_type_argument_qualifier_is_stripped() -> None:
+    """Not just wildcards - any generic type argument before ``::``
+    breaks javalang, confirmed directly rather than assumed."""
+    source = (
+        "class X {\n"
+        "    void f() {\n"
+        "        java.util.function.Supplier<Task> s = Task<String>::new;\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = strip_generic_method_reference_qualifiers(source)
+
+    assert "Task::new" in rewritten
+    javalang.parse.parse(rewritten)
+
+
+def test_plain_method_reference_qualifier_is_left_untouched() -> None:
+    """A non-generic qualifier already parses fine - this rewrite must
+    never touch it."""
+    source = "class X { void f() { java.util.function.Supplier<String> s = String::new; } }\n"
+    assert strip_generic_method_reference_qualifiers(source) == source
+
+
+def test_generic_method_reference_qualifier_does_not_touch_an_unrelated_comparison() -> None:
+    """A bare ``<``/``>`` comparison pair with no ``::`` immediately
+    after it must never be mistaken for a method reference qualifier."""
+    source = "class X { void f(int a, int b, int c) { if (a < b && b > c) { } } }\n"
+    assert strip_generic_method_reference_qualifiers(source) == source
+
+
+def test_generic_method_reference_qualifier_text_inside_string_literal_is_not_stripped() -> None:
+    source = 'class X { String s = "Task<?>::getKey"; }\n'
+    rewritten = strip_generic_method_reference_qualifiers(source)
+
+    assert rewritten == source
+
+
+def test_generic_method_reference_qualifier_lets_javalang_parse_the_real_crashing_file() -> None:
+    """End-to-end proof this closes the real crash-risk gap it was built
+    for: the actual shape from Apache Syncope's `JPATaskDAO.java`
+    (IMPLEMENTATION_LOG.md 2026-10-22), a genuinely different construct
+    from the array-constructor-reference fix found in the same session -
+    a qualifier's own generic arguments, not an array dimension."""
+    source = (
+        "class X {\n"
+        "    void deleteAll(java.util.List<Task> tasks) {\n"
+        "        tasks.stream().map(Task<?>::getKey).forEach(key -> delete(key));\n"
         "    }\n"
         "}\n"
     )

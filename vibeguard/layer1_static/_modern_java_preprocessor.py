@@ -109,7 +109,22 @@ Current coverage, and why each one either is or isn't handled this way:
   directly that the combination parses, not assumed from each piece
   working in isolation. Found needed scanning every file in Apache
   Syncope individually after the constant-label fix still left the
-  full repo crashing (IMPLEMENTATION_LOG.md, 2026-10-22).
+  full repo crashing (IMPLEMENTATION_LOG.md, 2026-10-22). A type
+  pattern's type may itself be an array type (``case byte[] bytea ->
+  ...``) - the type-pattern arm matcher accepts an optional ``[]``
+  run after the type name for exactly this reason, reusing the same
+  array-dimension support the pattern-matching-``instanceof`` stripper
+  above already has (confirmed directly that the generated ``instanceof
+  byte[] bytea`` text, once that same already-tested stripper removes
+  the binding, parses fine - not a new risk, just extending an
+  existing matcher's own vocabulary to a shape it had not yet been
+  asked to recognize). Found scanning `AbstractAnyMatchDAO.java`
+  (IMPLEMENTATION_LOG.md, 2026-10-22): without this, the constant-
+  label rewrite above independently rewrote every arrow in the same
+  switch regardless (each arm matches at most one of the two triggers,
+  the same disjointness already relied on for the multi-label fix),
+  producing a safe no-op rather than a crash, but still not the
+  working parse this widening achieves.
 - **Array constructor method references** (``String[]::new``):
   rewritten to the equivalent lambda, ``(n) -> new String[n]`` - this
   is not a guess at an equivalence, it is literally how the JLS
@@ -129,6 +144,20 @@ Current coverage, and why each one either is or isn't handled this way:
   Apache Syncope's `ConnectorFacadeProxy.java` (IMPLEMENTATION_LOG.md,
   2026-10-22) still crashing after four other real-world fixes already
   closed in the same investigation.
+- **Generic type arguments on a method/constructor reference's
+  qualifying type** (``Task<?>::getKey``, ``Task<String>::new``): the
+  ``<...>`` span is dropped entirely, leaving the plain, already-
+  parseable form (``Task::getKey``). Confirmed directly that any
+  generic argument list before ``::`` breaks ``javalang`` 0.13.0 -
+  not just a wildcard (``<?>``); a plain, non-generic qualifier
+  already parses fine. Safe to drop for the same reason the type-use
+  annotation stripper below is: no semantic resolution, no current
+  CWE rule reads a method reference's generic type witness. Found
+  scanning Apache Syncope's `JPATaskDAO.java` (IMPLEMENTATION_LOG.md,
+  2026-10-22), a fifth, independent trigger discovered the same
+  session as the array-constructor-reference fix above - genuinely
+  different syntax (a qualifier's own generic arguments, not an array
+  dimension), not a variant of it.
 - **Type-use annotations on generic type arguments** (JSR 308, e.g.
   ``List<@NotBlank String>``, the dominant Hibernate Validator
   field-validation pattern): the annotation(s) are stripped, leaving
@@ -312,6 +341,7 @@ def preprocess(source: str) -> str:
     """
     source = desugar_text_blocks(source)
     source = desugar_array_constructor_references(source)
+    source = strip_generic_method_reference_qualifiers(source)
     source = strip_generic_type_annotations(source)
     # Type-pattern switches must be rewritten *before* the constant-label
     # switch-statement rewrite below: both trigger on the same bare "->",
@@ -561,6 +591,56 @@ def _consume_annotation_run_if_present(
     return match.end()
 
 
+_GENERIC_METHOD_REF_TRIGGER = re.compile(r"(?<=[\w.])<")
+
+
+def strip_generic_method_reference_qualifiers(source: str) -> str:
+    """Strip generic type arguments from a method/constructor reference's qualifying type.
+
+    ``Task<?>::getKey`` and ``Task<String>::new`` have no ``javalang``
+    grammar at all - confirmed directly that a plain, non-generic
+    qualifier (``Task::getKey``) already parses fine, so this is
+    specifically about the generic-argument form, not method
+    references in general. Safe to drop for the same reason the
+    type-use annotation stripper above is: ``javalang`` has no
+    semantic/symbol resolution, and no current CWE rule reads a method
+    reference's generic type witness, so losing it changes nothing any
+    rule observes. The closing ``>`` immediately followed by ``::``
+    (modulo whitespace) is unambiguous Java, the same reasoning already
+    used for the annotation stripper's own ``<@`` trigger: nowhere else
+    does a generic argument list close directly into a method/
+    constructor reference operator. Found scanning Apache Syncope's
+    `JPATaskDAO.java` (IMPLEMENTATION_LOG.md, 2026-10-22).
+    """
+    masked = _mask_protected_regions(source)
+    spans = _generic_method_reference_spans(masked)
+    if not spans:
+        return source
+    pieces: list[str] = []
+    last_end = 0
+    for start, end in spans:
+        pieces.append(source[last_end:start])
+        pieces.append("\n" * source.count("\n", start, end))
+        last_end = end
+    pieces.append(source[last_end:])
+    return "".join(pieces)
+
+
+def _generic_method_reference_spans(masked: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for trigger in _GENERIC_METHOD_REF_TRIGGER.finditer(masked):
+        open_index = trigger.start()
+        close_index = _find_matching_angle_bracket(masked, open_index)
+        if close_index is None:
+            continue
+        after = close_index + 1
+        while after < len(masked) and masked[after] in " \t\r\n":
+            after += 1
+        if masked.startswith("::", after):
+            spans.append((open_index, close_index + 1))
+    return spans
+
+
 def desugar_text_blocks(source: str) -> str:
     """Rewrite triple-double-quote text blocks into equivalent escaped string literals.
 
@@ -786,7 +866,7 @@ _SWITCH_HEADER_TRIGGER = re.compile(r"\bswitch\s*\(")
 _SIMPLE_SUBJECT = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 _NULL_DEFAULT_ARM = re.compile(r"\s*null\s*,\s*default\s*->")
 _NULL_ARM = re.compile(r"\s*null\s*->")
-_TYPE_PATTERN_ARM = re.compile(r"\s*([A-Za-z_][\w.]*(?:<[^<>]*>)?)\s+([A-Za-z_]\w*)\s*->")
+_TYPE_PATTERN_ARM = re.compile(r"\s*([A-Za-z_][\w.]*(?:<[^<>]*>)?(?:\[\])*)\s+([A-Za-z_]\w*)\s*->")
 _DEFAULT_ARM = re.compile(r"\s*->")
 _STATEMENT_POSITION_PRECEDING_CHARS = frozenset({"{", "}", ";", ":"})
 
