@@ -11396,3 +11396,123 @@ trigger files further - this entry does not resolve that question,
 and flags it to the student as a genuinely open decision rather than
 continuing unilaterally, per Section 8's discipline against unbounded
 testing without a stated reason to keep going.
+
+## [2026-10-22] - A fifth preprocessor fix, same session: array constructor method references
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** The fourth entry above left two specific,
+already-flagged Apache Syncope files (`AuthDataAccessor.java`,
+`ConnectorFacadeProxy.java`) as needing some unidentified construct,
+and explicitly asked the student whether to keep investigating the
+(at that point) 14 remaining crash-trigger files at all before doing
+so unilaterally.
+
+**What we actually did / found:** The student chose the narrowly-
+scoped option: investigate specifically those two already-flagged
+files, not the full remaining 14. Reading `javalang`'s own syntax-error
+location (`e.description`/`e.at`, not just "it fails") for each showed
+two *different* root causes, not one:
+
+- `AuthDataAccessor.java` fails at a nested `record
+  UsernamePasswordAuthResult(...)` with a non-empty body (an explicit
+  extra method, `isSuccess()`). This is **not a new gap** - the module
+  docstring has said since before this investigation that a record
+  with a non-empty body is deliberately left untouched ("too common a
+  gap to leave unsupported" was said about *empty*-bodied records
+  specifically; a non-empty body is explicitly declined, "rather than
+  guessed at incorrectly"). No code change made for this file; it is
+  already-documented, already-decided scope, not a fifth thing to fix.
+- `ConnectorFacadeProxy.java` fails at `values.toArray(String[]::new)`
+  - an *array constructor method reference*. Confirmed directly (not
+  assumed) that this is genuinely new: a plain, non-array constructor
+  reference (`String::new`) already parses fine under `javalang`
+  0.13.0; the array form (`String[]::new`) does not parse at all, with
+  or without any prior fix in this file. Implemented
+  `desugar_array_constructor_references`, rewriting it to the lambda
+  the JLS (15.13.3) itself defines as equivalent: `(n) -> new
+  String[n]`, and, for a multi-dimensional reference
+  (`String[][]::new`), `(n) -> new String[n][]` (only the first
+  dimension sized by the parameter, the rest left empty - again the
+  JLS's own definition, not an invented shape). Verified both forms
+  parse before writing the rewrite, not after.
+
+**Why:** The synthesized lambda parameter name
+(`__vibeguardArrayLength`) is deliberately unusual to avoid any
+realistic shadowing - though, like every other rewrite in this module,
+`javalang` has no semantic/scope resolution at all, so even a
+hypothetical collision could never produce a *wrong* AST, only an
+oddly-named parameter; the same standing justification already used
+for every binding-stripping rewrite in this file applies here too.
+
+**Tests/adversarial checks run:** 6 new tests in `tests/
+test_modern_java_preprocessor.py`: single-dimension rewrite; multi-
+dimension rewrite (confirming only the first `[]` gets sized); newline-
+count preservation across a line break between the method call and the
+reference; a plain, non-array constructor reference confirmed left
+untouched (the rewrite's own negative case); string-literal text left
+untouched; and an end-to-end test reproducing the real crashing file's
+actual shape (an `if`/`else` branch choosing between an array-class
+check and the array-constructor-reference call) through the full
+`preprocess()` pipeline. Full suite: 563 passed (557 + 6 new). All
+four gates clean: `black --check`, `ruff check` (one real finding - an
+over-long line in a new test's literal, fixed by wrapping it the same
+multi-line-string way every other test in the file already does),
+`mypy`, `git diff --check`.
+
+Beyond the one target file, checked for regression risk directly
+rather than assuming a narrow rewrite is automatically safe everywhere:
+grepped all 7 other `.qa-repos` entries for the `]::new` trigger
+pattern at all. Five have zero occurrences (a guaranteed no-op there -
+the trigger literally never matches). Two do - `genie-20261020` (6
+files) and `webgoat-20260904` (1 file) - and inspecting every one of
+those 7 real occurrences confirmed they are all genuine array
+constructor references (`Predicate[]::new`, `String[]::new`,
+`Pattern[]::new`), not a false-positive match on something else.
+Confirmed, file by file, that every one of those 7 files moves from
+"needed the Tree-sitter fallback" to "parses directly via `javalang`"
+after this fix - a pure improvement on two repos that were not part of
+this investigation's original Apache Syncope scope at all, with zero
+regressions measured anywhere else.
+
+A fresh full-tree Apache Syncope sweep with all five fixes in place is
+in progress as this entry is written; its result will be reported to
+the student directly rather than guessed at here.
+
+**What limitations remain:** `AuthDataAccessor.java` is unresolved and
+will remain so under this module's current, deliberate scope (records
+with a non-empty body are out of scope by design, not by oversight).
+Whether `ConnectorFacadeProxy.java` itself is now fully resolved (it
+may contain other, as-yet-unseen constructs beyond the one fixed here)
+is confirmed separately in the next check, not assumed from this one
+fix alone. The broader question of how many of the (as of the fourth
+entry) 14 remaining crash-trigger files share either of these two
+causes, or some third one entirely, remains open - this entry
+investigated exactly the two files the student asked for, nothing
+wider.
+
+**Effect on thesis chapters:** A fifth concrete instance for Chapter
+4/5, and a useful point for Chapter 3/5 discussion in its own right:
+two files that looked identical from the outside (both "crash with no
+match for any previously-known trigger") turned out to need entirely
+different treatment on inspection - one a already-decided scope
+boundary (non-empty record bodies), one a genuinely new, fixable gap
+(array constructor references) - illustrating why this investigation's
+standing discipline of reading each file's actual `javalang` error
+location, rather than pattern-matching on "it crashes" alone, has kept
+finding real, distinct issues rather than converging on one.
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed. Per Section 11, recommend a fresh session check: (a) the
+multi-dimensional array rewrite's own edge cases (e.g. a generic type
+argument before the brackets, `List<String>[]::new`, which the regex
+accepts but which is vanishingly rare and not confirmed against any
+real file in this investigation); (b) whether `AuthDataAccessor.java`
+staying unresolved under the existing non-empty-record-body scope
+boundary is still the right call now that it is the second real-world
+file (after whatever originally motivated that documented decision) to
+hit it - possibly worth a dedicated, separately-scoped look at
+supporting records with a body, rather than folding it into this
+switch/reference-focused investigation; (c) the broader open question
+the fourth entry already posed, still not resolved: whether to pursue
+the remaining Syncope trigger files further at all.

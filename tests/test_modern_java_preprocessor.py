@@ -8,6 +8,7 @@ import javalang
 import pytest
 
 from vibeguard.layer1_static._modern_java_preprocessor import (
+    desugar_array_constructor_references,
     desugar_arrow_style_switch_statements,
     desugar_multi_label_constant_switch_cases,
     desugar_simple_records,
@@ -1053,6 +1054,91 @@ def test_multi_label_constant_case_lets_javalang_parse_the_real_crashing_file() 
         "            default -> {\n"
         "            }\n"
         "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    javalang.parse.parse(preprocess(source))
+
+
+def test_array_constructor_reference_single_dimension_is_rewritten() -> None:
+    """``String[]::new`` has no javalang grammar at all - a plain,
+    non-array constructor reference (``String::new``) already parses
+    fine, confirming this is specifically about the array form."""
+    source = (
+        "class X {\n"
+        "    void f(java.util.List<String> values) {\n"
+        "        Object value = values.toArray(String[]::new);\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_array_constructor_references(source)
+    tree = javalang.parse.parse(rewritten)
+
+    assert tree.types[0].name == "X"
+    assert "new String[__vibeguardArrayLength]" in rewritten
+
+
+def test_array_constructor_reference_multi_dimension_is_rewritten() -> None:
+    """Only the first dimension is sized by the generated lambda
+    parameter - the rest stay empty, matching the JLS's own definition
+    of an array constructor reference's meaning (15.13.3)."""
+    source = (
+        "class X {\n"
+        "    void f() {\n"
+        "        java.util.function.IntFunction<String[][]> s = String[][]::new;\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_array_constructor_references(source)
+    javalang.parse.parse(rewritten)
+
+    assert "new String[__vibeguardArrayLength][]" in rewritten
+
+
+def test_array_constructor_reference_preserves_newline_count() -> None:
+    source = (
+        "class X {\n"
+        "    void f() {\n"
+        "        Object v = values.toArray(\n"
+        "            String[]::new);\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_array_constructor_references(source)
+
+    assert rewritten.count("\n") == source.count("\n")
+    javalang.parse.parse(rewritten)
+
+
+def test_plain_constructor_reference_is_left_untouched() -> None:
+    """A non-array constructor reference already parses fine under
+    javalang - this rewrite must never touch it."""
+    source = "class X { void f() { java.util.function.Supplier<String> s = String::new; } }\n"
+    assert desugar_array_constructor_references(source) == source
+
+
+def test_array_constructor_reference_text_inside_string_literal_is_not_rewritten() -> None:
+    source = 'class X { String s = "String[]::new"; }\n'
+    rewritten = desugar_array_constructor_references(source)
+
+    assert rewritten == source
+
+
+def test_array_constructor_reference_lets_javalang_parse_the_real_crashing_file() -> None:
+    """End-to-end proof this closes the real crash-risk gap it was built
+    for: the actual shape from Apache Syncope's `ConnectorFacadeProxy.java`
+    (IMPLEMENTATION_LOG.md 2026-10-22), found still crashing after four
+    other real-world fixes in the same investigation already closed."""
+    source = (
+        "class X {\n"
+        "    Object f(java.util.List<Object> values, Class<?> propertySchemaClass) {\n"
+        "        Object value;\n"
+        "        if (String[].class.equals(propertySchemaClass)) {\n"
+        "            value = values.toArray(String[]::new);\n"
+        "        } else {\n"
+        "            value = values.get(0);\n"
+        "        }\n"
+        "        return value;\n"
         "    }\n"
         "}\n"
     )

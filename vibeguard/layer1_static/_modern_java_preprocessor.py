@@ -110,6 +110,25 @@ Current coverage, and why each one either is or isn't handled this way:
   working in isolation. Found needed scanning every file in Apache
   Syncope individually after the constant-label fix still left the
   full repo crashing (IMPLEMENTATION_LOG.md, 2026-10-22).
+- **Array constructor method references** (``String[]::new``):
+  rewritten to the equivalent lambda, ``(n) -> new String[n]`` - this
+  is not a guess at an equivalence, it is literally how the JLS
+  (15.13.3) defines an array constructor reference's meaning. A
+  multi-dimensional array reference (``String[][]::new``) becomes
+  ``(n) -> new String[n][]``: only the first dimension is sized by the
+  generated parameter, the rest stay empty, again matching the JLS's
+  own definition rather than an invented shape. Confirmed directly
+  (not assumed) that ``javalang`` 0.13.0 parses a plain, non-array
+  constructor reference (``String::new``) fine and fails *specifically*
+  on the array form - a genuinely new parse gap, not a variant of one
+  already documented above. The synthesized parameter name is
+  deliberately unusual to avoid any realistic shadowing, though - like
+  every rewrite in this module - ``javalang`` has no semantic/scope
+  resolution at all, so even a hypothetical collision could never
+  produce a wrong AST, only an oddly-named parameter. Found scanning
+  Apache Syncope's `ConnectorFacadeProxy.java` (IMPLEMENTATION_LOG.md,
+  2026-10-22) still crashing after four other real-world fixes already
+  closed in the same investigation.
 - **Type-use annotations on generic type arguments** (JSR 308, e.g.
   ``List<@NotBlank String>``, the dominant Hibernate Validator
   field-validation pattern): the annotation(s) are stripped, leaving
@@ -128,6 +147,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+
+_ARRAY_CONSTRUCTOR_REFERENCE = re.compile(r"([A-Za-z_][\w.]*(?:<[^<>]*>)?)((?:\[\])+)\s*::\s*new\b")
+_ARRAY_CTOR_LAMBDA_PARAM = "__vibeguardArrayLength"
 
 _SEALED_MODIFIER_PATTERN = re.compile(r"\b(?:non-sealed|sealed)\s+")
 _PERMITS_CLAUSE_PATTERN = re.compile(r"\s+permits\s+[^{]+(?=\{)")
@@ -254,6 +276,30 @@ def _split_type_and_name(component: str) -> tuple[str, str | None]:
     return field_type, field_name.strip()
 
 
+def desugar_array_constructor_references(source: str) -> str:
+    """Rewrite an array constructor method reference to an equivalent lambda.
+
+    See the module docstring for the full discussion. In short:
+    ``String[]::new`` becomes ``(n) -> new String[n]`` and
+    ``String[][]::new`` becomes ``(n) -> new String[n][]`` - the JLS's
+    own definition of what an array constructor reference means, not
+    an invented equivalence.
+    """
+    return _sub_outside_protected(
+        source, _ARRAY_CONSTRUCTOR_REFERENCE, _rewrite_array_constructor_reference
+    )
+
+
+def _rewrite_array_constructor_reference(match: re.Match[str]) -> str:
+    type_name = match.group(1)
+    remaining_dimensions = match.group(2)[2:]
+    replacement = (
+        f"({_ARRAY_CTOR_LAMBDA_PARAM}) -> new {type_name}"
+        f"[{_ARRAY_CTOR_LAMBDA_PARAM}]{remaining_dimensions}"
+    )
+    return replacement + "\n" * match.group(0).count("\n")
+
+
 def preprocess(source: str) -> str:
     """Apply every modern-Java rewrite in a safe order, then hand off to javalang.
 
@@ -265,6 +311,7 @@ def preprocess(source: str) -> str:
     only ever operate on genuine code.
     """
     source = desugar_text_blocks(source)
+    source = desugar_array_constructor_references(source)
     source = strip_generic_type_annotations(source)
     # Type-pattern switches must be rewritten *before* the constant-label
     # switch-statement rewrite below: both trigger on the same bare "->",
