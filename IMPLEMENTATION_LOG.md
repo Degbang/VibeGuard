@@ -11262,3 +11262,137 @@ X ->` arm in an *outer* switch, which this check's `:`-after-arrow
 shape does not yet explicitly test); (c) whether to pursue the
 remaining ~18 Syncope trigger files further, the same open question the
 previous entry already posed and this entry does not resolve.
+
+## [2026-10-22] - A fourth preprocessor fix, same session, same investigation: multi-label constant-style switch cases
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** The previous two entries' third fix (type-
+pattern switch statements) was framed as "continuing past" the first
+entry's own stated stopping point, at the student's explicit request
+("lets handle syncope"), with the open question of whether to keep
+pursuing the remaining ~18 Syncope crash-trigger files left unresolved.
+
+**What we actually did / found:** Picked the investigation back up by
+re-running the per-file fallback/crash check against the full
+`.qa-repos/apache-syncope-20261004` tree with all three prior fixes in
+place (17 files still crashing or needing the fallback at that point),
+and confirming directly (`javalang.parse.parse(preprocess(src))`) that
+none of the 17 had been incidentally fixed. Reading the actual switch
+blocks in `core/persistence-neo4j/.../Neo4jAnySearchDAO.java` (lines
+391-452) found a fourth, distinct, previously-undiscussed shape: a
+real switch statement mixing single-label arrow cases (`case ISNULL ->
+{}`, already handled by the first entry's fix) and multi-label arrow
+cases (`case ILIKE, LIKE -> {...}`, `case IEQ, EQ -> {...}` -
+deliberately *excluded* from that same fix, per its own docstring) in
+one switch body. Confirmed empirically that this specific mix was
+still a safe no-op (the resulting mixed colon/arrow switch still
+raised `JavaSyntaxError`, never a wrong AST) before deciding whether
+any further fix was even warranted.
+
+It was: unlike a type-pattern label, a comma-separated list of
+*constant* labels has a direct, exact classic-Java equivalent - JEP
+441 itself defines `case A, B -> stmt;` as sugar for the traditional
+fall-through idiom `case A: case B: stmt; break;` (repeated labels
+sharing one body, no code between them). Verified this directly before
+writing any rewrite code (`case ILIKE: case LIKE: {...} break;` parses
+under `javalang`), then implemented
+`desugar_multi_label_constant_switch_cases`, following the same
+scanning technique as the first entry's rewrite: find each `case`
+keyword, split its label list on bracket-depth-0 commas, and only
+trigger when at least two labels are found before the first `:`/`->`
+boundary (a single-label case is left for the first entry's existing
+rewrite - the two triggers are disjoint by construction, confirmed
+directly against the real mixed-shape switch, not just reasoned
+about). Added one explicit scope exclusion of its own: a label list
+containing the bare word `null` or `default` (JEP 441's `case null,
+default ->` null-handling label - a distinct, newer construct with no
+colon-style equivalent at all) bails the *whole* case arm, left
+untouched, rather than guessing at a partial translation.
+
+Also checked, empirically rather than assumed, that this rewrite stays
+a safe no-op for a switch used as an *expression* (`int x = switch(y)
+{ case A, B -> 1; default -> 0; };` rewritten still raises
+`JavaSyntaxError`) - the same risk class and the same verification
+standard as the first entry's single-label fix, not the heavier
+`_looks_like_a_statement_position` check the third entry's control-flow
+restructuring needed.
+
+**Why:** Re-running the real-file end-to-end check after implementing
+confirmed `Neo4jAnySearchDAO.java` - the file that led to this
+discovery - now parses directly via `javalang` with zero Tree-sitter
+fallback. A fresh full-tree sweep afterward shows this file no longer
+appears in either the crash or fallback list at all.
+
+**Tests/adversarial checks run:** 9 new tests in `tests/
+test_modern_java_preprocessor.py`: block-body and statement-body
+multi-label rewrites; a three-label case; the real mixed single-label/
+multi-label shape (both halves of the first entry's and this entry's
+rewrite composing correctly in one `preprocess()` call, confirmed no
+stray `->` remains); `case null, default ->` confirmed left untouched
+while an unrelated multi-label case in the same switch is still
+rewritten; the switch-expression no-op, confirmed both directions
+(rewritten text still fails, and so does the original); string-literal
+text left untouched; and an end-to-end test reproducing the real
+crashing file's actual shape (five case arms: two single-label, two
+multi-label, one single-label with a multi-statement block) through
+the full `preprocess()` pipeline. One real whitespace bug was caught
+and fixed before shipping: the label-header rebuild emitted a doubled
+space before the final synthesized colon (cosmetically wrong, though
+never a parse failure) - fixed by not prepending a redundant leading
+space onto the explicitly-appended trailing colon, since the last
+label's own captured text already carries any trailing whitespace.
+Full suite: 557 passed (549 + a net 8, after retiring two tests whose
+inline `default ->` arm was itself the thing masking this rewrite's
+isolated effect - rewritten to use colon-style `default:` so each test
+isolates what it claims to test, matching the existing precedent set
+by `test_arrow_switch_statement_block_body_is_rewritten`). All four
+gates clean: `black --check`, `ruff check` (one real finding - an
+unused loop variable from an initially over-wide return tuple, fixed
+by dropping the redundant field rather than prefixing it, since the
+arrow's start position was always already recoverable as the last
+label's own end), `mypy`, `git diff --check`.
+
+A fresh full-tree fallback/crash sweep with all four fixes in place
+(3,447 files) found 14 files still crashing and roughly two dozen more
+still needing the Tree-sitter fallback (not itself a problem - the
+fallback existing and working is the two-parser design's whole point;
+only an actual crash is the real concern). The two files already
+flagged in the prior session state as showing zero matches for any
+known trigger pattern - `core/spring/.../AuthDataAccessor.java` and
+`core/provisioning-java/.../ConnectorFacadeProxy.java` - are still
+among the 14, confirming (not merely re-asserting) that they need a
+fifth, as-yet-unidentified construct, not anything this fix or the
+three before it address.
+
+**What limitations remain:** 14 files still crash. At least two
+confirmed to need a wholly different fix than any of the four shipped
+so far. The non-determinism caveat already logged in the first entry
+applies here too: this is a single-attempt-per-file snapshot, not a
+guaranteed-stable count. No further investigation into the remaining
+14 was done this entry - continuing is an open question for the
+student, the same way the first and third entries each left it, not a
+decision made unilaterally here.
+
+**Effect on thesis chapters:** A fourth concrete instance for Chapter
+4/5 of the same root-caused native-crash-fix pattern, and a second
+worked example (after the third entry's) of calibrating verification
+effort to a rewrite's actual risk class: this fix is a delimiter swap
+like the first entry's, so it reuses that entry's lighter verification
+standard (one empirically-confirmed no-op fact) rather than the third
+entry's heavier one - worth citing alongside that entry as the same
+methodological point from the other direction (not every fix needs the
+heaviest bar, only the ones whose risk actually calls for it).
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed. Per Section 11, recommend a fresh session check: (a) whether
+the disjointness claim between this fix and the first entry's (every
+case arm matches at most one of the two triggers) holds beyond the one
+real file it was confirmed against; (b) the `null`/`default` label
+exclusion's own edge cases (e.g. a label list with `default` as one of
+*three or more* labels, not just the `null, default` pair actually
+seen in the wild); (c) whether to pursue the remaining 14 Syncope
+trigger files further - this entry does not resolve that question,
+and flags it to the student as a genuinely open decision rather than
+continuing unilaterally, per Section 8's discipline against unbounded
+testing without a stated reason to keep going.

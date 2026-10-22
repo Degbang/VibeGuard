@@ -9,6 +9,7 @@ import pytest
 
 from vibeguard.layer1_static._modern_java_preprocessor import (
     desugar_arrow_style_switch_statements,
+    desugar_multi_label_constant_switch_cases,
     desugar_simple_records,
     desugar_text_blocks,
     desugar_type_pattern_switch_statements,
@@ -879,6 +880,179 @@ def test_type_pattern_switch_lets_javalang_parse_the_real_crashing_file() -> Non
         "                        }\n"
         "                    }\n"
         "                });\n"
+        "    }\n"
+        "}\n"
+    )
+    javalang.parse.parse(preprocess(source))
+
+
+def test_multi_label_constant_case_block_body_is_rewritten() -> None:
+    """``case A, B -> { ... }`` becomes ``case A: case B: { ... } break;``.
+
+    ``default`` is written colon-style here deliberately, to isolate
+    this rewrite's own effect - the composition with the single-label
+    rewrite (which is what actually desugars a ``default ->`` arm) has
+    its own dedicated test below."""
+    source = (
+        "class X {\n"
+        "    void f(Object cond) {\n"
+        "        switch (cond) {\n"
+        "            case ILIKE, LIKE -> {\n"
+        "                System.out.println(1);\n"
+        "            }\n"
+        "            default: {\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_multi_label_constant_switch_cases(source)
+    tree = javalang.parse.parse(rewritten)
+
+    assert tree.types[0].name == "X"
+    assert "case ILIKE : case LIKE : {" in rewritten
+    assert rewritten.count("\n") == source.count("\n")
+
+
+def test_multi_label_constant_case_statement_body_is_rewritten() -> None:
+    source = (
+        "class X {\n"
+        "    void f(int y) {\n"
+        "        switch (y) {\n"
+        "            case 1, 2 -> System.out.println(1);\n"
+        "            default: System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_multi_label_constant_switch_cases(source)
+    javalang.parse.parse(rewritten)
+
+
+def test_multi_label_constant_case_with_three_labels_is_rewritten() -> None:
+    source = (
+        "class X {\n"
+        "    void f(int y) {\n"
+        "        switch (y) {\n"
+        "            case 1, 2, 3 -> System.out.println(1);\n"
+        "            default: System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_multi_label_constant_switch_cases(source)
+    javalang.parse.parse(rewritten)
+    assert "case 1 : case 2 : case 3 :" in rewritten
+
+
+def test_multi_label_constant_case_with_null_default_label_is_left_untouched() -> None:
+    """``case null, default ->`` (JEP 441's null-handling label) has no
+    colon-style equivalent - the whole arm is left untouched rather
+    than rewritten partially."""
+    source = (
+        "class X {\n"
+        "    void f(Object cond) {\n"
+        "        switch (cond) {\n"
+        "            case A, B -> System.out.println(1);\n"
+        "            case null, default -> System.out.println(0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_multi_label_constant_switch_cases(source)
+
+    assert "case null, default -> System.out.println(0);" in rewritten
+    assert "case A : case B :" in rewritten
+
+
+def test_multi_label_and_single_label_arrow_cases_in_the_same_switch_both_rewrite() -> None:
+    """The real Apache Syncope shape (IMPLEMENTATION_LOG.md 2026-10-22):
+    ``Neo4jAnySearchDAO.java`` mixes single-label arrow cases (handled
+    by ``desugar_arrow_style_switch_statements``) and multi-label arrow
+    cases (handled here) in the same switch body - the two rewrites
+    must compose to produce a fully colon-style switch, not a mix."""
+    source = (
+        "class X {\n"
+        "    void f(Object cond) {\n"
+        "        switch (cond) {\n"
+        "            case ISNULL -> {\n"
+        "            }\n"
+        "            case ISNOTNULL ->\n"
+        "                System.out.println(1);\n"
+        "            case ILIKE, LIKE -> {\n"
+        "                System.out.println(2);\n"
+        "            }\n"
+        "            default -> {\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = preprocess(source)
+    javalang.parse.parse(rewritten)
+    assert "->" not in rewritten
+
+
+def test_multi_label_constant_case_expression_is_left_as_a_safe_no_op() -> None:
+    """A switch used as a *value* must still fail to parse after this
+    rewrite - javalang cannot parse switch-as-expression at all,
+    confirmed directly rather than assumed from the single-label
+    rewrite's own, separately-verified version of this same fact."""
+    source = (
+        "class X {\n"
+        "    int f(int y) {\n"
+        "        int x = switch (y) {\n"
+        "            case 1, 2 -> 5;\n"
+        "            default -> 0;\n"
+        "        };\n"
+        "        return x;\n"
+        "    }\n"
+        "}\n"
+    )
+    rewritten = desugar_multi_label_constant_switch_cases(source)
+
+    with pytest.raises(javalang.parser.JavaSyntaxError):
+        javalang.parse.parse(rewritten)
+    with pytest.raises(javalang.parser.JavaSyntaxError):
+        javalang.parse.parse(source)
+
+
+def test_multi_label_constant_case_text_inside_string_literal_is_not_rewritten() -> None:
+    source = 'class X { String s = "case A, B -> foo();"; }\n'
+    rewritten = desugar_multi_label_constant_switch_cases(source)
+
+    assert rewritten == source
+
+
+def test_multi_label_constant_case_lets_javalang_parse_the_real_crashing_file() -> None:
+    """End-to-end proof this closes the real crash-risk gap it was built
+    for: the actual mixed single-label/multi-label switch shape from
+    Apache Syncope's ``Neo4jAnySearchDAO.java`` (IMPLEMENTATION_LOG.md
+    2026-10-22), which the single-label rewrite alone leaves mixed
+    colon/arrow and still unparseable."""
+    source = (
+        "class X {\n"
+        "    void f(Object cond, String value) {\n"
+        "        switch (cond.getType()) {\n"
+        "            case ISNULL -> {\n"
+        "            }\n"
+        "            case ISNOTNULL ->\n"
+        '                query.append("IS NOT NULL");\n'
+        "            case ILIKE, LIKE -> {\n"
+        "                if (schema.getType().isStringClass()) {\n"
+        "                    appendPlainAttrCond(query, schema, value);\n"
+        "                } else {\n"
+        "                    query.append(ALWAYS_FALSE_CLAUSE);\n"
+        "                }\n"
+        "            }\n"
+        "            case IEQ, EQ -> {\n"
+        "                appendPlainAttrCond(query, schema, value);\n"
+        "            }\n"
+        "            case GE ->\n"
+        "                appendPlainAttrCond(query, schema, value);\n"
+        "            default -> {\n"
+        "            }\n"
+        "        }\n"
         "    }\n"
         "}\n"
     )

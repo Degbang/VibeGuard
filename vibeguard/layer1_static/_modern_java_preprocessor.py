@@ -66,6 +66,25 @@ Current coverage, and why each one either is or isn't handled this way:
   binding at scale - the same risk class as the type-use-annotation
   fix above, closed the same way (widen what javalang can parse
   directly, rather than relying on the fallback more than necessary).
+- **Multi-label arrow-style ``switch`` cases** (``case A, B -> stmt;``):
+  rewritten to repeated colon-style labels sharing one body
+  (``case A: case B: stmt; break;``) - not a guess at an equivalence,
+  this is literally how JEP 441 defines a comma-separated label list:
+  sugar for the classic fall-through idiom of multiple labels in a row
+  with no code between them. Complements, rather than widens, the
+  single-label rewrite above: that rewrite's own trigger scan finds a
+  comma before any ``:``/``->`` and deliberately never matches, so the
+  two rewrites operate on disjoint case arms within the same switch
+  statement - confirmed directly against a real switch in Apache
+  Syncope's `Neo4jAnySearchDAO.java` that mixes both shapes in one
+  switch body (IMPLEMENTATION_LOG.md, 2026-10-22). As narrow as its
+  single-label sibling in the same way: a label list containing the
+  bare word ``null`` or ``default`` (JEP 441's ``case null, default
+  ->`` null-handling label - a distinct, newer construct colon-style
+  switch has no direct equivalent for) leaves the *whole* case arm
+  untouched rather than rewriting part of it, and this rewrite is a
+  no-op for a switch used as an *expression*, verified directly the
+  same way as the single-label rewrite.
 - **Pattern-matching ``switch`` with type-pattern case labels**
   (``case User user -> ...``, Java 21): rewritten into the semantically
   equivalent sequential ``if (SUBJECT instanceof User user) { ... }
@@ -256,6 +275,7 @@ def preprocess(source: str) -> str:
     # confirmed - never a wrong AST) but also still-uncorrected switch.
     source = desugar_type_pattern_switch_statements(source)
     source = desugar_arrow_style_switch_statements(source)
+    source = desugar_multi_label_constant_switch_cases(source)
     source = strip_sealed_modifiers(source)
     source = strip_pattern_matching_bindings(source)
     return desugar_simple_records(source)
@@ -892,3 +912,111 @@ def _build_if_else_chain(
         else:
             parts.append(f"else {body}")
     return "".join(parts)
+
+
+_CASE_KEYWORD = re.compile(r"\bcase\b")
+_UNSAFE_CONSTANT_LABEL = re.compile(r"^\s*(?:null|default)\s*$")
+
+
+def desugar_multi_label_constant_switch_cases(source: str) -> str:
+    """Rewrite a multi-label constant arrow-style case to repeated colon labels.
+
+    See the module docstring for the full scope/safety discussion. In
+    short: ``case A, B, C -> stmt;`` becomes ``case A: case B: case C:
+    stmt; break;`` - every label's own original text is reused
+    byte-for-byte, so this can never alter a label's value, and the
+    body is kept verbatim (not re-derived), the same approach already
+    proven safe by the single-label rewrite above.
+    """
+    masked = _mask_protected_regions(source)
+    pieces: list[str] = []
+    last_end = 0
+    for case_start, labels, arrow_end in _find_multi_label_arrow_triggers(masked):
+        if case_start < last_end:
+            continue
+        if any(_is_unsafe_constant_label(source[start:end]) for start, end in labels):
+            continue
+        body_end = _find_arrow_case_body_end(masked, arrow_end)
+        if body_end is None:
+            continue
+        pieces.append(source[last_end:case_start])
+        pieces.append(_rewrite_multi_label_header(source, case_start, labels))
+        pieces.append(source[arrow_end:body_end])
+        pieces.append(" break;")
+        last_end = body_end
+    pieces.append(source[last_end:])
+    return "".join(pieces)
+
+
+def _is_unsafe_constant_label(label_text: str) -> bool:
+    return bool(_UNSAFE_CONSTANT_LABEL.match(label_text))
+
+
+def _rewrite_multi_label_header(source: str, case_start: int, labels: list[tuple[int, int]]) -> str:
+    """Rebuild ``case A, B, C ->`` as ``case A: case B: case C :``.
+
+    Only the delimiters change - every label's own original text
+    (including any internal whitespace) is reused verbatim, so this
+    never alters a label's value and never changes the span's newline
+    count (a comma and an arrow are both single-line tokens, same as
+    the colon and space replacing them).
+    """
+    parts: list[str] = [source[case_start : labels[0][1]]]
+    for start, end in labels[1:]:
+        parts.append(" : case")
+        parts.append(source[start:end])
+    parts.append(":")
+    return "".join(parts)
+
+
+def _find_multi_label_arrow_triggers(
+    masked: str,
+) -> list[tuple[int, list[tuple[int, int]], int]]:
+    """Find each multi-label arrow-style case: its labels and arrow end.
+
+    Scans forward from every ``case`` keyword, splitting on bracket-
+    depth-0 commas (depth-tracked in case a label is itself a
+    parenthesized constant expression) until the first ``:``/``->``
+    boundary. A colon found first means this is already colon-style
+    (nothing to do); fewer than two labels means this is a
+    single-label case, left for `desugar_arrow_style_switch_statements`
+    instead - the two rewrites' triggers are disjoint by construction.
+    A bracket going negative (an unexpected shape, e.g. the keyword
+    wasn't really inside a label position) bails this keyword's scan
+    without recording a trigger, rather than guessing. The arrow's own
+    *start* is never returned separately - it is always exactly the
+    last label's end, already in ``labels``.
+    """
+    triggers: list[tuple[int, list[tuple[int, int]], int]] = []
+    length = len(masked)
+    for keyword in _CASE_KEYWORD.finditer(masked):
+        labels: list[tuple[int, int]] = []
+        label_start = keyword.end()
+        index = label_start
+        depth = 0
+        while index < length:
+            char = masked[index]
+            if char in "([{":
+                depth += 1
+                index += 1
+                continue
+            if char in ")]}":
+                depth -= 1
+                if depth < 0:
+                    break
+                index += 1
+                continue
+            if depth == 0 and char == ",":
+                labels.append((label_start, index))
+                label_start = index + 1
+                index += 1
+                continue
+            if depth == 0 and char == ":":
+                break
+            if depth == 0 and masked.startswith("->", index):
+                labels.append((label_start, index))
+                if len(labels) > 1:
+                    triggers.append((keyword.start(), labels, index + 2))
+                break
+            index += 1
+    return triggers
