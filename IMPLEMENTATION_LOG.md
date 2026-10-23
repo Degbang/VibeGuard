@@ -12440,3 +12440,137 @@ worth a dedicated, separately-scoped fix; (b) whether any other
 vocabulary not yet searched for; (c) CWE-287/CWE-1035 review across
 the seven-repo sweep - the clear next item, not started in this
 session despite being named as open for several entries now.
+
+## [2026-10-23] - Started CWE-287 review; found and fixed one of two WebGoat false positives (request-derived local variables)
+
+**Status: DRAFT, pending student review.**
+
+**What the plan said:** The previous entries' own next-step list named
+starting CWE-287/CWE-1035 review across the seven-repo sweep, not yet
+touched by this investigation's CWE-798/284/20 work so far.
+
+**What we actually did / found:** CWE-287 findings exist in only one
+repo of the seven: WebGoat, 5 total. Read each one's actual source,
+not just its message text. Three are genuine true positives - the
+explicit, intentional point of their respective lessons
+(`MissingFunctionACUsers.usersService` genuinely embeds
+`PASSWORD_SALT_SIMPLE` in each returned `DisplayUser`;
+`ActuatorExposureTask.actuatorEnv` genuinely embeds `LEAKED_API_KEY`
+in its response map, in a class whose own docstring says "Task
+showing exposed actuator/admin endpoints leaking secrets"). Two,
+both in the same file (`webwolf/jwt/JWTController.java`, a WebGoat
+*infrastructure* JWT debugging tool, not a graded lesson), are a
+genuine false positive:
+```java
+@PostMapping(value = "/jwt/decode", ...)
+public JWTToken decode(@RequestBody MultiValueMap<String, String> formData) {
+    var jwt = formData.getFirst("token");
+    var secretKey = formData.getFirst("secretKey");
+    ...
+    return JWTToken.decode(jwt, secretKey, jwks);
+}
+```
+`secretKey` here is not a server-side secret at all - it is a local
+variable populated directly from the request's own form data
+(`formData.getFirst("secretKey")`), the same thing a JWT debugger
+page like jwt.io does: the caller submits their own secret to decode/
+encode a token *for themselves*. `_credential_value_reference`
+matches any bare credential-shaped `MemberReference` anywhere inside
+the return statement's subtree, with no concept of where that
+variable's *value* actually came from - by design, per the module's
+documented "coarse presence, not semantic understanding" philosophy -
+so it cannot already distinguish "echoes exactly what the caller just
+submitted" from "a server-generated/looked-up secret," the actual
+distinction CWE-287 cares about.
+
+A fifth finding was found in the same investigation but deliberately
+left unfixed per explicit student direction (narrowest fix chosen):
+`JWTSecretKeyEndpoint.getSecretToken` returns the *result* of
+`Jwts.builder()....signWith(SignatureAlgorithm.HS256, JWT_SECRET)
+.compact()` - `JWT_SECRET` appears only as an *argument* to a one-way
+signing call, never as the directly-returned value (the real return
+value is the resulting signed token string) - but
+`_credential_value_reference`'s subtree search doesn't distinguish
+"wrapped/passed through" (``Map.of(key, secret)``,
+``ResponseEntity.ok(secret)`` - still exposes the value, correctly
+matched) from "consumed by a one-way transform" (``.signWith(...)``
+- produces something else entirely). Fixing this would need a
+maintained list of known "consuming" method names
+(`signWith`/`sign`/`encrypt`/`hash`/...), judged more speculative and
+fragile than the request-derived-variable fix, so left open rather
+than built.
+
+**Fix:** Added `_is_request_derived_local_variable` (javalang path)
+and `_is_tree_sitter_request_derived_local_variable` (Tree-sitter
+path) to `cwe_287.py`. Both check, narrowly: is the returned
+credential-shaped identifier a *local variable* (not a field)
+declared within the same method, whose initializer is a *direct*
+method call on one of the method's own parameters? If so, skip it -
+the value is request data the caller already possesses, not server-
+generated/looked-up material. Deliberately narrow to a direct call,
+not an arbitrarily deep chain: a credential-shaped local variable
+assigned from anything else (a repository lookup, a service call, a
+freshly-generated value) is exactly the shape this rule exists to
+catch and must still be flagged - confirmed directly with a dedicated
+negative test, not assumed safe.
+
+**Why:** Confirmed directly on the real target file: both
+`JWTController.java` findings are gone (`detect_in_java` returns
+`()`), via both the javalang path and a forced Tree-sitter-fallback
+reproduction of the identical shape. Confirmed the three genuine true
+positives in the same repo are completely unaffected
+(`MissingFunctionACUsers`/`ActuatorExposureTask` findings unchanged;
+`JWTSecretKeyEndpoint`'s still-open finding also unchanged, as
+expected since this fix doesn't touch that code path at all). Checked
+regression risk across the whole corpus, not just WebGoat: re-ran the
+full findings dump for every other `.qa-repos` entry and Apache
+Syncope and confirmed identical counts everywhere - WebGoat's own
+total drops from 225 to 223, exactly the two findings this fix
+targets, nothing else shifts anywhere.
+
+**Tests/adversarial checks run:** 3 new tests in `tests/
+test_cwe_287.py`:
+`test_detect_in_java_does_not_flag_a_request_derived_local_variable`
+(the real target shape, javalang path);
+`test_detect_in_java_still_flags_a_credential_from_a_non_parameter_source`
+(the negative case - a credential-shaped local variable assigned from
+a repository/service call, not a parameter, must stay flagged, so the
+fix doesn't become a blanket "any local variable" exclusion);
+`test_detect_in_java_does_not_flag_a_request_derived_local_variable_on_tree_sitter_fallback`
+(the identical shape forced onto the Tree-sitter path via a switch
+expression in a helper method, the established technique this file
+already uses for its other Tree-sitter-fallback tests). Full suite:
+593 passed (590 + 3). All four gates clean: `black --check` (one real
+reformat), `ruff check`, `mypy`, `git diff --check`.
+
+**What limitations remain:** `JWTSecretKeyEndpoint`'s signing-argument
+false positive remains open, by explicit student choice this entry -
+logged above with the reasoning for why it was judged more speculative
+than the fix that shipped. CWE-1035 has not yet been reviewed across
+the seven-repo sweep - CWE-287's review is now complete (all 5
+findings across the sweep characterized: 3 true positives, 1 fixed
+false positive, 1 explicitly-deferred false positive).
+
+**Effect on thesis chapters:** A second distinct false-positive
+pattern for CWE-287 specifically (after the original self-service-
+recovery-token pattern this rule was first built from), and a useful
+Chapter 3/5 data point on the limits of a "coarse presence, not
+semantic understanding" detection philosophy: it correctly avoids the
+cost/fragility of real data-flow analysis for the common case, but
+this is the second time in one investigation it produced a real false
+positive precisely because it has no notion of value provenance - the
+fix adds exactly one narrow, local provenance check (direct parameter
+call), not general taint tracking, keeping the same philosophy's cost/
+benefit tradeoff intact rather than abandoning it.
+
+**Freeze/handoff:** New, same-session work, not yet independently
+reviewed. Per Section 11, recommend a fresh session check: (a) the
+"direct call on a parameter" scope's own edge cases - e.g. a local
+variable initialized from a call on a *second* local variable that
+itself was derived from a parameter (a two-hop chain), not confirmed
+against any real file in this investigation, only reasoned to be a
+narrower miss than a false positive risk; (b) the still-open signing-
+argument false positive and whether a maintained "consuming method
+name" list is worth building despite its speculative-list risk; (c)
+CWE-1035 review across the seven-repo sweep - the one category from
+the original seven-repo sweep plan not yet touched at all.

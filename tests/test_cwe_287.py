@@ -285,6 +285,60 @@ def test_detect_in_java_does_not_flag_endpoint_guarded_by_authorization_annotati
     assert detect_in_java(result) == ()
 
 
+# Found scanning OWASP WebGoat's real WebWolf JWT debugger
+# (JWTController.java, IMPLEMENTATION_LOG.md 2026-10-23): a
+# credential-shaped local variable populated directly from a call on
+# the method's own request parameter is an echo of data the caller
+# already submitted, not a server-side secret - nothing is disclosed
+# the caller didn't already have.
+def test_detect_in_java_does_not_flag_a_request_derived_local_variable(
+    tmp_path: Path,
+) -> None:
+    java_file = tmp_path / "JWTController.java"
+    java_file.write_text(
+        "import org.springframework.web.bind.annotation.*;\n"
+        "public class JWTController {\n"
+        '    @PostMapping("/jwt/decode")\n'
+        "    public JWTToken decode(MultiValueMap<String, String> formData) {\n"
+        '        var jwt = formData.getFirst("token");\n'
+        '        var secretKey = formData.getFirst("secretKey");\n'
+        "        return JWTToken.decode(jwt, secretKey);\n"
+        "    }\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    assert detect_in_java(result) == ()
+
+
+def test_detect_in_java_still_flags_a_credential_from_a_non_parameter_source(
+    tmp_path: Path,
+) -> None:
+    """The fix above must not become a blanket "local variable" exclusion
+    - a credential-shaped local variable assigned from anything other
+    than a direct call on the method's own parameter (a repository
+    lookup, a freshly-generated value, ...) is exactly the vulnerability
+    this rule exists to catch, and must stay flagged."""
+    java_file = tmp_path / "RecoveryController.java"
+    java_file.write_text(
+        "import org.springframework.web.bind.annotation.*;\n"
+        "public class RecoveryController {\n"
+        '    @PostMapping("/request")\n'
+        "    public String request(String email) {\n"
+        "        String token = tokenRepository.generate(email);\n"
+        "        return token;\n"
+        "    }\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    findings = detect_in_java(result)
+
+    assert [f.identifier for f in findings] == ["token"]
+
+
 def test_detect_in_java_does_not_flag_a_token_that_is_never_returned(
     tmp_path: Path,
 ) -> None:
@@ -403,6 +457,36 @@ def test_detect_in_java_does_not_flag_guarded_issuance_on_tree_sitter_fallback(
         '        if (!internalKey.equals(supplied)) return "no";\n'
         "        String token = UUID.randomUUID().toString();\n"
         "        return token;\n"
+        "    }\n"
+        "}\n"
+    )
+
+    result = parse_file(java_file)
+
+    assert result.tree_sitter is not None
+    assert detect_in_java(result) == ()
+
+
+def test_detect_in_java_does_not_flag_a_request_derived_local_variable_on_tree_sitter_fallback(
+    tmp_path: Path,
+) -> None:
+    """Tree-sitter fallback must preserve the same request-derived-local-
+    variable exclusion as the javalang path."""
+    java_file = tmp_path / "ModernJWTController.java"
+    java_file.write_text(
+        "import org.springframework.web.bind.annotation.*;\n"
+        "public class ModernJWTController {\n"
+        "    int helper(int level) {\n"
+        "        return switch (level) {\n"
+        "            case 1 -> 1;\n"
+        "            default -> 0;\n"
+        "        };\n"
+        "    }\n"
+        '    @PostMapping("/jwt/decode")\n'
+        "    public JWTToken decode(MultiValueMap<String, String> formData) {\n"
+        '        var jwt = formData.getFirst("token");\n'
+        '        var secretKey = formData.getFirst("secretKey");\n'
+        "        return JWTToken.decode(jwt, secretKey);\n"
         "    }\n"
         "}\n"
     )

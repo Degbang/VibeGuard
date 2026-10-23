@@ -318,7 +318,7 @@ def _check_unguarded_secret_return(
         if seen_guard or not isinstance(statement, javalang.tree.ReturnStatement):
             continue
         identifier = _credential_value_reference(statement)
-        if identifier is None:
+        if identifier is None or _is_request_derived_local_variable(method, identifier):
             continue
         line = method.position.line if method.position else None
         return Finding(
@@ -329,6 +329,43 @@ def _check_unguarded_secret_return(
             message=_UNGUARDED_ISSUANCE_MESSAGE.format(method=method.name, identifier=identifier),
         )
     return None
+
+
+def _is_request_derived_local_variable(method: javalang.tree.MethodDeclaration, name: str) -> bool:
+    """Whether ``name`` is a local variable initialized from a call on
+    one of the method's own parameters - request data the caller
+    already possesses, not a server-generated/looked-up secret.
+
+    Found scanning OWASP WebGoat's real WebWolf JWT debugger
+    (``JWTController.java``, IMPLEMENTATION_LOG.md 2026-10-23):
+    ``var secretKey = formData.getFirst("secretKey");`` followed by
+    ``return JWTToken.decode(jwt, secretKey, jwks);`` was flagged as an
+    unguarded secret return, but ``secretKey`` is an echo of exactly
+    what the caller submitted in the request body - nothing is
+    disclosed that the caller didn't already have, so there is no
+    identity/credential-disclosure question here at all. Deliberately
+    narrow: only a *direct* call on a parameter (``formData.getFirst(
+    ...)``), not an arbitrarily deep chain - a credential-shaped local
+    variable assigned from anything else (a repository lookup, a
+    service call, a freshly-generated value) is exactly the shape this
+    rule exists to catch, and must still be flagged.
+    """
+    if method.body is None:
+        return False
+    parameter_names = {p.name for p in method.parameters}
+    for statement in method.body:
+        if not isinstance(statement, javalang.tree.LocalVariableDeclaration):
+            continue
+        for declarator in statement.declarators:
+            if declarator.name != name:
+                continue
+            initializer = declarator.initializer
+            if (
+                isinstance(initializer, javalang.tree.MethodInvocation)
+                and initializer.qualifier in parameter_names
+            ):
+                return True
+    return False
 
 
 def _credential_value_reference(node: object) -> str | None:
@@ -380,7 +417,9 @@ def _check_tree_sitter_unguarded_secret_return(
         if seen_guard or statement.type != "return_statement":
             continue
         identifier = _tree_sitter_credential_value_reference(source, statement)
-        if identifier is None:
+        if identifier is None or _is_tree_sitter_request_derived_local_variable(
+            source, method, body, identifier
+        ):
             continue
         method_name = ts_declaration_name(source, method)
         return Finding(
@@ -391,6 +430,32 @@ def _check_tree_sitter_unguarded_secret_return(
             message=_UNGUARDED_ISSUANCE_MESSAGE.format(method=method_name, identifier=identifier),
         )
     return None
+
+
+def _is_tree_sitter_request_derived_local_variable(
+    source: bytes, method: Node, body: Node, name: str
+) -> bool:
+    """Tree-sitter fallback counterpart to ``_is_request_derived_local_variable``."""
+    parameters_node = ts_child_by_field(method, "parameters")
+    if parameters_node is None:
+        return False
+    parameter_names = {ts_declaration_name(source, p) for p in ts_named_children(parameters_node)}
+    for statement in ts_named_children(body):
+        if statement.type != "local_variable_declaration":
+            continue
+        for declarator in ts_named_children(statement):
+            if declarator.type != "variable_declarator":
+                continue
+            name_node = ts_child_by_field(declarator, "name")
+            if name_node is None or ts_node_text(source, name_node) != name:
+                continue
+            value_node = ts_child_by_field(declarator, "value")
+            if value_node is None or value_node.type != "method_invocation":
+                continue
+            object_node = ts_child_by_field(value_node, "object")
+            if object_node is not None and ts_node_text(source, object_node) in parameter_names:
+                return True
+    return False
 
 
 def _tree_sitter_credential_value_reference(source: bytes, node: Node) -> str | None:
