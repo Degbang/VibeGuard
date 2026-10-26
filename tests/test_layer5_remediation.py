@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from rich.console import Console
 
+import main
 from vibeguard.layer1_static.rules._finding import Finding
 from vibeguard.layer2_features import extract_features
 from vibeguard.layer2_features.extractor import _CWE_NAMES
@@ -156,3 +158,36 @@ def test_render_console_report_omits_how_to_fix_for_a_clean_scan(tmp_path: Path)
     render_console_report(build_project_risk_report(tmp_path, model, ()), console=console)
 
     assert "How to Fix" not in console.export_text()
+
+
+def test_missing_advice_fails_closed_through_main_without_a_traceback(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Regression (2026-10-26 QA): advice was built while rendering, outside
+    main.py's report-building error boundary, so a missing entry printed a
+    traceback after half the report. It must now be a controlled
+    ``ML/reporting failed`` exit, like every other Layer 5 failure."""
+    project = Path(__file__).resolve().parents[1] / (
+        "data/sample_apps/layer4_training/config-secret-service"
+    )
+    without_798 = {k: v for k, v in _ADVICE_BY_CWE.items() if k != "CWE-798"}
+
+    with patch.dict(_ADVICE_BY_CWE, without_798, clear=True):
+        exit_code = main.main([str(project)])
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert "ML/reporting failed: no remediation advice defined for CWE-798" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_built_report_carries_the_same_advice_it_renders(tmp_path: Path) -> None:
+    findings = (_scored(tmp_path, "CWE-20", "A.java"),)
+    model = train_project_risk_model(
+        (TrainingExample((), MLRiskLabel.LOW), TrainingExample(findings, MLRiskLabel.MEDIUM)),
+        random_state=7,
+    )
+
+    report = build_project_risk_report(tmp_path, model, findings)
+
+    assert report.remediation == build_remediation_advice(findings)

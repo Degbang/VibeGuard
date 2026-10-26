@@ -13,7 +13,7 @@ from vibeguard.layer3_scoring import ScoredFinding
 from vibeguard.layer4_ml import RiskModel
 from vibeguard.layer5_report.explainer import ProjectRiskExplanation, explain_project_risk
 from vibeguard.layer5_report.plain_summary import build_plain_summary
-from vibeguard.layer5_report.remediation import build_remediation_advice
+from vibeguard.layer5_report.remediation import RemediationAdvice, build_remediation_advice
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,7 @@ class ProjectRiskReport:
     scan_path: Path
     scored_findings: tuple[ScoredFinding, ...]
     explanation: ProjectRiskExplanation
+    remediation: tuple[RemediationAdvice, ...]
 
 
 def build_project_risk_report(
@@ -30,11 +31,18 @@ def build_project_risk_report(
     model: RiskModel,
     scored_findings: tuple[ScoredFinding, ...],
 ) -> ProjectRiskReport:
-    """Build the final Layer 5 report object for one scan."""
+    """Build the final Layer 5 report object for one scan.
+
+    Remediation advice is built here, not at render time, so a failure in
+    it surfaces inside the caller's existing report-building error
+    boundary (``main.py``'s ``ML/reporting failed``) instead of as a
+    traceback after part of the report was already printed.
+    """
     return ProjectRiskReport(
         scan_path=scan_path,
         scored_findings=scored_findings,
         explanation=explain_project_risk(model, scored_findings),
+        remediation=build_remediation_advice(scored_findings),
     )
 
 
@@ -63,7 +71,7 @@ def render_console_report(
     _render_prediction_summary(report, target_console)
     _render_shap_contributions(report.explanation, target_console, max_contributions)
     _render_plain_summary(report.explanation, target_console, max_summary_features)
-    _render_remediation(report.scored_findings, target_console)
+    _render_remediation(report.remediation, target_console)
 
 
 def _render_prediction_summary(report: ProjectRiskReport, console: Console) -> None:
@@ -118,8 +126,7 @@ def _render_plain_summary(
     console.print(Panel(summary, title="VibeGuard Layer 5 - Plain-Language Summary"))
 
 
-def _render_remediation(scored_findings: tuple[ScoredFinding, ...], console: Console) -> None:
-    advice = build_remediation_advice(scored_findings)
+def _render_remediation(advice: tuple[RemediationAdvice, ...], console: Console) -> None:
     if not advice:
         return
     table = Table(title="VibeGuard Layer 5 - How to Fix (highest Layer 3 score first)")

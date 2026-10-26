@@ -206,9 +206,10 @@ def test_summarize_inter_rater_agreement_rejects_mixed_rater_counts() -> None:
 
 
 def test_load_survey_responses_rejects_a_repeated_rater(tmp_path: Path) -> None:
-    """A second submission from the same rater is not an independent
-    rating (the real 2026-10-26 Tally export had exactly this), so it must
-    fail closed instead of doubling that rater's weight in the median."""
+    """A repeated rater id in the anonymised file must fail closed instead
+    of doubling that rater's weight in the median. It cannot catch a raw
+    export's duplicate under two name spellings (the real 2026-10-26 case),
+    which has to be removed by hand before anonymising."""
     csv_path = tmp_path / "survey.csv"
     header = "Submission ID,Your name or initials," + ",".join(f"Case {i}" for i in range(1, 21))
     row = ",".join("Low" for _ in range(20))

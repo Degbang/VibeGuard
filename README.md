@@ -68,7 +68,7 @@ From the repository root, scan a Java project through all five layers:
 Replace the sample path with your Java project directory or a single supported
 file. The report includes parsing outcomes, scored CWE findings with file/line
 references, the Random Forest prediction, SHAP feature contributions, a
-plain-language summary, and fixed fix-advice for each CWE category found
+plain-language summary, and fixed advice on how to fix each CWE category found
 (ordered by the highest Layer 3 score, so the most severe category is first).
 Exit code `0` means all discovered files parsed successfully with no rejected
 paths or findings. Exit code `1` indicates findings or a scan failure; inspect

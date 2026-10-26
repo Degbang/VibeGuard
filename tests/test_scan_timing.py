@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -169,3 +171,76 @@ def _fake_report(rows: list[tuple[Path, float, bool]]) -> scan_timing.ScanTiming
         ),
         peak_scan_memory_bytes=100 * 2**20,
     )
+
+
+def test_timeout_kills_the_supervised_worker_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression (2026-10-26 QA): on timeout only the direct child (main.py's
+    supervisor) was killed, and its worker kept running, loading the CPU for
+    every later timed scan. A stand-in main.py spawns a grandchild the same
+    way the supervisor does; both must be gone after the timeout."""
+    fake_main = tmp_path / "fake_main.py"
+    fake_main.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "worker = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "pathlib.Path(sys.argv[1], 'worker.pid').write_text(str(worker.pid))\n"
+        "time.sleep(60)\n"
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(scan_timing, "_MAIN_SCRIPT", fake_main)
+
+    timing = scan_timing.time_project_scan(project, timeout_seconds=3)
+
+    assert timing.completed is False
+    assert timing.exit_code is None
+    worker_pid = int((project / "worker.pid").read_text())
+    assert _process_exits_within(worker_pid, seconds=10)
+
+
+def test_completion_detection_ignores_a_narrow_inherited_terminal_width(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression (2026-10-26 QA): with COLUMNS=30 inherited, Rich wrapped the
+    report title, the marker was not found, and a successful scan was
+    recorded as failed."""
+    monkeypatch.setenv("COLUMNS", "30")
+
+    timing = scan_timing.time_project_scan(SMALL_PROJECT)
+
+    assert timing.completed is True
+
+
+def test_java_file_count_matches_the_scanner_case_insensitively(tmp_path: Path) -> None:
+    (tmp_path / "Lower.java").write_text("class Lower {}\n")
+    (tmp_path / "Upper.JAVA").write_text("class Upper {}\n")
+
+    assert scan_timing._count_discovered_java_files(tmp_path) == 2
+
+
+def test_labelled_dataset_project_paths_rejects_a_symlink_escaping_the_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = (tmp_path / "repo").resolve()
+    outside = (tmp_path / "outside").resolve()
+    repo.mkdir()
+    outside.mkdir()
+    (repo / "escape").symlink_to(outside, target_is_directory=True)
+    projects_json = repo / "projects.json"
+    projects_json.write_text(json.dumps({"projects": [{"source_path": "escape"}]}))
+    monkeypatch.setattr(scan_timing, "_REPO_ROOT", repo)
+
+    with pytest.raises(ValueError, match="resolves outside the repo"):
+        scan_timing.labelled_dataset_project_paths(projects_json)
+
+
+def _process_exits_within(pid: int, *, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False

@@ -20,6 +20,7 @@ import json
 import os
 import platform
 import resource
+import signal
 import statistics
 import subprocess
 import sys
@@ -117,6 +118,9 @@ def labelled_dataset_project_paths(projects_json: Path) -> tuple[Path, ...]:
         if not relative.parts or relative.is_absolute() or ".." in relative.parts:
             raise ValueError(f"dataset source_path must be a relative repo path: {relative}")
         resolved = (_REPO_ROOT / relative).resolve()
+        if not resolved.is_relative_to(_REPO_ROOT):
+            # A symlink inside the repo can still resolve outside it.
+            raise ValueError(f"dataset source_path resolves outside the repo: {relative}")
         if not resolved.is_dir():
             raise ValueError(f"dataset project directory does not exist: {relative}")
         paths.append(resolved)
@@ -293,23 +297,50 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_main(project_path: Path, timeout_seconds: float) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, str(_MAIN_SCRIPT), str(project_path)],
+    command = [sys.executable, str(_MAIN_SCRIPT), str(project_path)]
+    # Its own session, so a timeout can kill main.py's supervised worker
+    # too: killing only the direct child (the supervisor) left the worker
+    # running, still loading the CPU for every later timed scan.
+    with subprocess.Popen(
+        command,
         cwd=_REPO_ROOT,
-        capture_output=True,
+        env=_child_environment(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout_seconds,
-        check=False,
-    )
+        start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(process)
+            process.communicate()
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _child_environment() -> dict[str, str]:
+    # Rich wraps the report title in a narrow inherited COLUMNS, which would
+    # hide _REPORT_MARKER and mark a successful scan as failed.
+    return {**os.environ, "COLUMNS": "200"}
+
+
+def _kill_process_group(process: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # The whole group already exited.
 
 
 def _count_discovered_java_files(project_path: Path) -> int:
     # Discovery only (same exclusions as a real scan), no parsing.
     if not project_path.is_dir():
         return 0
-    return sum(1 for path in _discover_candidate_files(project_path) if path.suffix == ".java")
+    return sum(
+        1 for path in _discover_candidate_files(project_path) if path.suffix.lower() == ".java"
+    )
 
 
 def _peak_child_memory_bytes() -> int:

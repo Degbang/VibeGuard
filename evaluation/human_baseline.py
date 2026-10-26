@@ -234,8 +234,10 @@ def load_survey_responses(csv_path: Path) -> tuple[SurveyResponse, ...]:
             continue
         rater_id = row[rater_id_index].strip()
         if rater_id in seen_rater_ids:
-            # A repeat submission is not an independent rating; letting it
-            # through would silently double one person's weight in the median.
+            # A repeated id would silently double one person's weight in the
+            # median. This only catches an exact repeat in the anonymised file:
+            # the real 2026-10-26 duplicate used two spellings of one name and
+            # was removed by hand before anonymising.
             raise ValueError(f"rater {rater_id!r} appears more than once")
         seen_rater_ids.add(rater_id)
         ratings_by_case = {
