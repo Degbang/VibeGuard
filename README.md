@@ -67,7 +67,9 @@ From the repository root, scan a Java project through all five layers:
 
 Replace the sample path with your Java project directory or a single supported
 file. The report includes parsing outcomes, scored CWE findings with file/line
-references, the Random Forest prediction, and SHAP feature contributions.
+references, the Random Forest prediction, SHAP feature contributions, a
+plain-language summary, and fixed fix-advice for each CWE category found
+(ordered by the highest Layer 3 score, so the most severe category is first).
 Exit code `0` means all discovered files parsed successfully with no rejected
 paths or findings. Exit code `1` indicates findings or a scan failure; inspect
 the report for the reason.
@@ -85,10 +87,14 @@ JSON/CSV, manifests, and a combined `thesis_summary.json`. Artifact capture
 can succeed even when the scan reports findings or a captured error; inspect
 `scan/scan_report.json` for `exit_code` and `error_message`.
 
-To evaluate the model alone or run the project checks:
+To evaluate the model alone (leave-one-out metrics, the fixed baseline and the
+exact McNemar test between them), compare against the blind human-rater
+survey, time full scans, or run the project checks:
 
 ```bash
 .venv/bin/python -m evaluation.evaluate
+.venv/bin/python -m evaluation.human_baseline
+.venv/bin/python -m evaluation.scan_timing --labelled-dataset
 .venv/bin/pytest -q
 .venv/bin/mypy .
 .venv/bin/ruff check .

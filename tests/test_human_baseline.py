@@ -52,7 +52,14 @@ def test_case_project_map_targets_exist_and_have_ground_truth_labels() -> None:
 def test_load_survey_responses_parses_real_committed_csv() -> None:
     responses = human_baseline.load_survey_responses(REAL_SURVEY_CSV)
 
-    assert len(responses) == 3
+    # Raters 1-3 plus Rater 4 (added 2026-10-26). The duplicate fifth Tally
+    # submission (a second response from Rater 3) is deliberately absent.
+    assert [response.rater_id for response in responses] == [
+        "Rater 1",
+        "Rater 2",
+        "Rater 3",
+        "Rater 4",
+    ]
     for response in responses:
         assert response.rater_id.startswith("Rater ")
         assert set(response.ratings_by_case) == set(human_baseline.CASE_PROJECT_MAP)
@@ -74,13 +81,13 @@ def test_end_to_end_comparison_against_real_pipeline() -> None:
 
     assert len(comparisons) == 20
     for comparison in comparisons:
-        assert len(comparison.human_ratings) == 3
+        assert len(comparison.human_ratings) == 4
         assert 0.0 <= comparison.human_median_ordinal <= 3.0
         assert comparison.signals.layer4_predicted_label in {"low", "medium", "high", "critical"}
 
     # config-secret-service (Case 04): plaintext datasource credentials plus
     # a role-restricted health endpoint - every signal should agree this is
-    # critical, humans included (all 3 rated High or Critical).
+    # critical, humans included (all 4 rated High or Critical).
     case_04 = next(c for c in comparisons if c.case_id == "case_04")
     assert case_04.signals.ground_truth_label == "critical"
     assert case_04.signals.layer4_predicted_label == "critical"
@@ -115,6 +122,53 @@ def test_summarize_agreement_computes_exact_and_within_one_and_excludes_missing(
     assert summary.mean_signed_distance == (0 + 1) / 2
 
 
+@pytest.mark.parametrize(
+    ("label", "exact", "within_one", "absolute_distance"),
+    [
+        # Median 1.5 sits between Medium (1) and High (2): either counts as
+        # an exact match, since neither is closer to the panel.
+        ("medium", 1, 1, 0.5),
+        ("high", 1, 1, 0.5),
+        # Low (0) is one level from Medium, the nearer level - within one.
+        ("low", 0, 1, 1.5),
+        # Critical (3) is one level from High - within one, not exact.
+        ("critical", 0, 1, 1.5),
+    ],
+)
+def test_summarize_agreement_treats_a_split_median_as_either_neighbouring_level(
+    label: str, exact: int, within_one: int, absolute_distance: float
+) -> None:
+    comparisons = (_fake_comparison("case_a", human_median_ordinal=1.5, layer3_max_severity=label),)
+
+    summary = human_baseline.summarize_agreement(
+        comparisons,
+        signal_name="test signal",
+        signal_selector=lambda c: c.signals.layer3_max_severity,
+    )
+
+    assert summary.exact_match_count == exact
+    assert summary.within_one_level_count == within_one
+    # The mean distances stay measured against the median itself.
+    assert summary.mean_absolute_distance == absolute_distance
+
+
+def test_summarize_agreement_split_median_two_levels_away_is_outside_within_one() -> None:
+    # Median 0.5 (Low/Medium split) vs. Critical (3): 2 levels from the
+    # nearer level, Medium - outside both buckets.
+    comparisons = (
+        _fake_comparison("case_a", human_median_ordinal=0.5, layer3_max_severity="critical"),
+    )
+
+    summary = human_baseline.summarize_agreement(
+        comparisons,
+        signal_name="test signal",
+        signal_selector=lambda c: c.signals.layer3_max_severity,
+    )
+
+    assert summary.exact_match_count == 0
+    assert summary.within_one_level_count == 0
+
+
 def test_summarize_inter_rater_agreement_computes_spread_buckets() -> None:
     # case_a: all 3 raters agreed exactly (spread=0).
     # case_b: raters were 1 ordinal level apart at most (spread=1).
@@ -129,10 +183,39 @@ def test_summarize_inter_rater_agreement_computes_spread_buckets() -> None:
     summary = human_baseline.summarize_inter_rater_agreement(comparisons)
 
     assert summary.case_count == 3
+    assert summary.rater_count == 3
     assert summary.exact_agreement_count == 1
     assert summary.within_one_level_count == 2
     assert summary.mean_spread == (0 + 1 + 2) / 3
     assert summary.max_spread == 2
+
+
+def test_summarize_inter_rater_agreement_rejects_mixed_rater_counts() -> None:
+    comparisons = (
+        _fake_comparison("case_a", human_median_ordinal=0.0, layer3_max_severity="low"),
+        _fake_comparison(
+            "case_b",
+            human_median_ordinal=0.0,
+            layer3_max_severity="low",
+            human_ratings=("low", "low"),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="same number of human ratings"):
+        human_baseline.summarize_inter_rater_agreement(comparisons)
+
+
+def test_load_survey_responses_rejects_a_repeated_rater(tmp_path: Path) -> None:
+    """A second submission from the same rater is not an independent
+    rating (the real 2026-10-26 Tally export had exactly this), so it must
+    fail closed instead of doubling that rater's weight in the median."""
+    csv_path = tmp_path / "survey.csv"
+    header = "Submission ID,Your name or initials," + ",".join(f"Case {i}" for i in range(1, 21))
+    row = ",".join("Low" for _ in range(20))
+    csv_path.write_text(f"{header}\na,Rater 1,{row}\nb,Rater 2,{row}\nc,Rater 1,{row}\n")
+
+    with pytest.raises(ValueError, match="'Rater 1' appears more than once"):
+        human_baseline.load_survey_responses(csv_path)
 
 
 def test_load_survey_responses_rejects_empty_file(tmp_path: Path) -> None:
@@ -234,6 +317,7 @@ def test_build_json_report_returns_machine_readable_summary() -> None:
     assert cases[0]["ground_truth_label"] == "low"
     assert agreement_summaries[0]["signal_name"] == "Layer 3 max rule severity"
     assert inter_rater_agreement["case_count"] == 2
+    assert inter_rater_agreement["rater_count"] == 3
 
 
 def test_main_writes_json_report_to_file(tmp_path: Path) -> None:
@@ -262,6 +346,7 @@ def test_main_renders_console_report_by_default(
     output = capsys.readouterr().out
     assert "Human Baseline - Per-Case Comparison" in output
     assert "Human Baseline - Inter-Rater Agreement" in output
+    assert "4 raters" in output
 
 
 def test_main_returns_nonzero_when_survey_csv_is_missing(
@@ -276,7 +361,7 @@ def test_main_returns_nonzero_when_survey_csv_is_missing(
 
 
 def test_end_to_end_inter_rater_agreement_on_real_survey_is_computable() -> None:
-    """Sanity check against the actual committed 3-rater survey, not just
+    """Sanity check against the actual committed 4-rater survey, not just
     hand-picked cases - must produce a valid, in-range summary."""
     responses = human_baseline.load_survey_responses(REAL_SURVEY_CSV)
     projects = json.loads(REAL_PROJECTS_JSON.read_text(encoding="utf-8"))["projects"]
@@ -291,6 +376,7 @@ def test_end_to_end_inter_rater_agreement_on_real_survey_is_computable() -> None
     summary = human_baseline.summarize_inter_rater_agreement(comparisons)
 
     assert summary.case_count == 20
+    assert summary.rater_count == 4
     assert 0 <= summary.exact_agreement_count <= 20
     assert summary.exact_agreement_count <= summary.within_one_level_count <= 20
     assert 0.0 <= summary.mean_spread <= 3.0
@@ -303,11 +389,12 @@ def _fake_comparison(
     human_median_ordinal: float,
     layer3_max_severity: str | None,
     spread: int = 0,
+    human_ratings: tuple[str, ...] = ("low", "low", "low"),
 ) -> human_baseline.CaseComparison:
     return human_baseline.CaseComparison(
         case_id=case_id,
         project_id=f"{case_id}-project",
-        human_ratings=("low", "low", "low"),
+        human_ratings=human_ratings,
         human_median_ordinal=human_median_ordinal,
         human_spread=spread,
         signals=human_baseline.VibeGuardSignals(

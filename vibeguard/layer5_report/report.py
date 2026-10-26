@@ -13,6 +13,7 @@ from vibeguard.layer3_scoring import ScoredFinding
 from vibeguard.layer4_ml import RiskModel
 from vibeguard.layer5_report.explainer import ProjectRiskExplanation, explain_project_risk
 from vibeguard.layer5_report.plain_summary import build_plain_summary
+from vibeguard.layer5_report.remediation import build_remediation_advice
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ def render_console_report(
     _render_prediction_summary(report, target_console)
     _render_shap_contributions(report.explanation, target_console, max_contributions)
     _render_plain_summary(report.explanation, target_console, max_summary_features)
+    _render_remediation(report.scored_findings, target_console)
 
 
 def _render_prediction_summary(report: ProjectRiskReport, console: Console) -> None:
@@ -114,3 +116,24 @@ def _render_plain_summary(
 ) -> None:
     summary = build_plain_summary(explanation, max_features=max_features)
     console.print(Panel(summary, title="VibeGuard Layer 5 - Plain-Language Summary"))
+
+
+def _render_remediation(scored_findings: tuple[ScoredFinding, ...], console: Console) -> None:
+    advice = build_remediation_advice(scored_findings)
+    if not advice:
+        return
+    table = Table(title="VibeGuard Layer 5 - How to Fix (highest Layer 3 score first)")
+    table.add_column("Priority")
+    table.add_column("CWE")
+    table.add_column("Findings")
+    table.add_column("Highest Severity")
+    table.add_column("How to Fix", overflow="fold")
+    for priority, item in enumerate(advice, start=1):
+        table.add_row(
+            str(priority),
+            item.cwe_id,
+            str(item.finding_count),
+            item.highest_severity.value,
+            item.advice,
+        )
+    console.print(table)

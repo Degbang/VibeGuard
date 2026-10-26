@@ -46,3 +46,7 @@ data/labeled/*
 !data/labeled/layer4_projects.json
 !data/labeled/layer4_random_forest_contract.json
 !data/labeled/human_baseline_survey.csv
+
+# Thesis evaluation output (python -m evaluation.thesis_run default) - local
+# evidence with absolute machine paths, regenerated on demand, not committed.
+evaluation_artifacts/

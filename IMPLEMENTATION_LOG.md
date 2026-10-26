@@ -12574,3 +12574,110 @@ argument false positive and whether a maintained "consuming method
 name" list is worth building despite its speculative-list risk; (c)
 CWE-1035 review across the seven-repo sweep - the one category from
 the original seven-repo sweep plan not yet touched at all.
+
+## [2026-10-26] - Exact McNemar significance test added to the Layer 4 vs. fixed-baseline comparison
+**What the plan said:** The proposal and the evaluation harness compared the Layer 4 Random Forest with the fixed max-severity baseline descriptively only (leave-one-out accuracy and macro-F1 side by side). No significance test was planned. The KNUST CSD thesis structure guide asks Chapter 4 for one, and thesis Section 1.5 (Research Hypotheses) now states H0/H1 for RQ5.
+
+**What we actually did / found:** Added `mcnemar_exact_test` to `evaluation/evaluate.py`: an exact two-sided McNemar test (binomial on the discordant pairs) at alpha = 0.05 (`MCNEMAR_SIGNIFICANCE_LEVEL`), on the leave-one-out and baseline predictions paired by project index. It fails closed (`ValueError`) if the two results do not cover the same projects with the same actual labels, contain a duplicate index, are empty, or the alpha is outside (0, 1). The result is part of `EvaluationReport`, the console output, `evaluation.json` (new required `mcnemar` block in `evaluation.schema.json`) and the bundle README. `thesis_orchestrator.py`'s combined summary is unchanged; the full result is in the bundle's `evaluation.json`.
+
+The test, its sidedness and alpha were fixed before the p-value was computed. The descriptive accuracies (31/64 vs. 23/64) were already known at that point, which is one reason the test is two-sided: a one-sided test in the classifier's favour would have been chosen with the gap in view. Result on the committed 64-project dataset (random_state 42):
+
+| | Baseline right | Baseline wrong |
+|---|---|---|
+| Random Forest right | 18 | 13 |
+| Random Forest wrong | 5 | 28 |
+
+Exact two-sided p = 25232/262144 = 0.0963. **H0 is not rejected at 0.05.** The chi-square form with continuity correction agrees (2.722, p = 0.0990). For the record, the one-sided p would be 0.048, which is exactly why the side could not be chosen after seeing the data.
+
+Power, assuming the observed discordance rates (13/64 and 5/64) are the true ones: 39% at n = 64, about 80% at n = 150, 91% at n = 200. The observed gap is more likely an overestimate than an underestimate at this sample size, and one earlier dataset batch favoured the baseline (see the 2026-10-11 entries). **Decision (student, 2026-10-26): the dataset is not expanded to chase significance.** Adding batches and re-testing until p < 0.05 would be optional stopping. The result is reported as it is, with the power figures as the main stated limitation.
+
+Tests (`tests/test_evaluation.py`, 26 passing): the real-dataset 2x2 counts and exact p; five hand-worked tables (6:0 gives 2/64 and is rejected; 5:0 gives 2/32 and is not; 0:6 is symmetric with 6:0; 3:3 caps at 1.0; 0:0 gives 1.0); a both-wrong count; pairing by index instead of position; fail-closed for different projects, different actual labels, a duplicate index, empty results and four invalid alphas; and a 600:400 table that checks the integer arithmetic stays exact far past float overflow. Console, JSON, schema and README assertions were added to the existing tests.
+
+**Why:** Chapter 4 needs a significance test, and a descriptive gap on 64 projects cannot on its own support a claim that the classifier is more accurate. McNemar fits because both methods label the same projects, so the results are paired. Dietterich (1998) found it has acceptable Type I error for comparing two classifiers on the same data. The exact form was chosen because the number of discordant pairs is small (18), where the chi-square approximation is unreliable.
+
+**Effect on thesis chapters:** Chapter 1 Section 1.5 states the hypotheses (written before this result was reported, and not to be reworded now). Chapter 3 describes the test, and its deviations section lists it as an addition to the proposal. Chapter 4 reports "H0 not rejected, p = 0.096", the table above and the descriptive accuracy and macro-F1 gap, without claiming the classifier is significantly more accurate. Chapter 5 states the power figures and names a larger dataset, with its size fixed in advance, as future work.
+
+**Freeze/handoff:** Evaluation code only. No Layer 1-5 file changed. Recommend a fresh-session review together with the other 2026-10-26 entries.
+
+## [2026-10-26] - Human baseline: fourth rater added, split-median rule, duplicate-rater fail-closed
+**What the plan said:** The committed `data/labeled/human_baseline_survey.csv` had 3 anonymised raters (2026-09-09 entry). `evaluation/human_baseline.py` hardcoded "3 raters" in its inter-rater table title.
+
+**What we actually did / found:** A new Tally export (2026-10-26) held 5 submissions. Two came from the same rater (the 2026-09-06 submission, already Rater 3, and a second one on 2026-10-18, confirmed by the student to be the same person). Only the first is kept, because it is that rater's only independent answer, given before they had seen the cases once. The remaining new submission (2026-10-22) was added as **Rater 4**, anonymised the same way as Raters 1-3. Its Tally submission and respondent IDs are kept, and no name is committed.
+
+Before Rater 4 answered, the form's case wording had been rewritten in plainer language. Each case keeps the same facts, but the text is not just reformatted, and at least Case 01 now states a consequence the old text left to the reader ("so its field rules (like the email format) are not checked"). Raters 1-3 answered the old wording (still the CSV header). Rater 4 answered the new one, which exists only in the Tally form and export, not in the repo.
+
+Code changes in `evaluation/human_baseline.py`:
+- With an even number of raters, 10 of the 20 case medians fall between two levels (for example 1.5, between Medium and High), where an exact match was impossible. The exact-match and within-one-level counts now measure distance to the nearer of the two levels (`_distance_to_nearest_median_level`), so a signal on either neighbouring level counts as an exact match. The two mean distances are still measured against the median itself.
+- `InterRaterAgreementSummary` gains `rater_count`, taken from the data, and the console title uses it. Mixed rater counts across cases fail closed.
+- `load_survey_responses` now fails closed on a repeated rater id, so a duplicate submission cannot silently double one person's weight.
+- The survey CSV line endings were normalised from CRLF to LF so `git diff --check` passes. The values are unchanged and the reader accepts both.
+
+Results with 4 raters (`python -m evaluation.human_baseline`):
+
+| Signal | Exact match | Within 1 level | Mean abs. distance | Mean signed distance |
+|---|---|---|---|---|
+| Ground-truth label | 10/20 | 19/20 | 0.80 | +0.35 |
+| Layer 4 prediction | 11/20 | 20/20 | 0.70 | +0.15 |
+| Layer 3 max severity | 11/19 | 16/19 | 0.84 | +0.68 |
+
+Inter-rater: 1/20 cases with full agreement, 13/20 within one level, mean spread 1.50, max 3. With 3 raters the same figures were 3/20, 16/20, 1.15 and 3. Spread can only grow when a rater is added, so these are not comparable across panel sizes. The exact-match counts are also not comparable with the 3-rater run (6/20 for Layer 4 then), because a split median offers two matching levels. **Mean absolute distance is the comparable measure, and on it Layer 4 is the closest signal to the human median with both 3 raters (0.75) and 4 (0.70).** Layer 3 stays the most over-severe (+0.68 mean signed distance).
+
+Tests (`tests/test_human_baseline.py`, 25 passing): the committed CSV has exactly Raters 1-4; four parametrised split-median cases (either neighbour matches exactly, one level beyond either neighbour is within one, means stay against the raw median); a split median two levels away is outside both buckets; `rater_count` on fakes and on the real survey; mixed rater counts and a repeated rater both fail closed; the console title shows "4 raters".
+
+**Why:** Using every real independent rater strengthens a small panel, but only with a stated rule for an even panel and with the duplicate removed. Otherwise the panel either loses an honest response or silently weights one person twice.
+
+**Effect on thesis chapters:** Chapter 3 states the panel (4 raters, 20 cases), the duplicate exclusion rule, the wording change between Raters 1-3 and Rater 4 (both wordings belong in an appendix) and the split-median rule. Chapter 4 reports the table above and leads with mean absolute distance. Chapter 5 keeps RQ7 exploratory: 4 raters and 20 cases is not a powered validation.
+
+**Freeze/handoff:** Evaluation code and survey data only. Recommend a fresh-session review.
+
+## [2026-10-26] - Scan time per application measured (proposal metric)
+**What the plan said:** The approved proposal lists scan time per application on a 16GB MacBook as an evaluation metric. No timing code existed. The only earlier figure was one ad hoc reference run (2026-09-10: four repos combined, 898 files, 9.22s), used to tune the supervisor timeout.
+
+**What we actually did / found:** Added `evaluation/scan_timing.py` (`python -m evaluation.scan_timing [PATH ...] [--labelled-dataset] [--json-out FILE]`). It times the real user-facing command, `python main.py <project>`, once per project in a fresh subprocess, so each figure includes interpreter start-up, imports, all five layers, the Layer 4 retraining-based contract and the SHAP report. One untimed warm-up scan runs first. A scan counts as completed only if it exits 0 or 1 *and* printed the Layer 4 report, because `main.py` also exits 1 after a scoring or reporting error. Failed, crashed and timed-out scans are listed, not dropped, and the command exits 1 if any scan failed. Java file counts come from the scanner's own discovery step (same exclusions as a real scan, no parsing). Peak memory is the operating system's maximum resident set across all scan subprocesses.
+
+Final run on the finished code (Apple M1 Pro, 10 CPUs, 16 GiB RAM, macOS, Python 3.10.13), 72 projects:
+- **64 labelled-dataset projects:** all completed. Median 2.55s (min 2.42s, max 2.87s). These projects are small (median 2 Java files, max 6), so this is almost entirely fixed per-run cost (start-up, imports, contract retraining, SHAP), not per-file work.
+- **Real repositories (completed):** petclinic-microservices 53 Java files 3.03s; quarkus-super-heroes 68 files 3.37s; petclinic-rest 87 files 3.69s; RealWorld 93 files 3.44s; WebGoat 278 files 6.50s; xs2a-adapter 476 files 14.55s; genie 702 files 18.71s.
+- **Apache Syncope (2,942 Java files):** did not complete. It hit the known, non-deterministic Tree-sitter native crash (2026-09-10 and later entries) after 13.26s and was reported through the supervisor with exit code 3, exactly as designed. It is reported as a failed scan, not timed as a success.
+- **Peak memory of the heaviest scan:** 237 MiB (249,020,416 bytes), about 1.5% of the 16 GiB machine.
+- Overall: 71/72 completed, median 2.56s, max 18.71s.
+
+A dry run earlier the same session gave the same picture (median 2.58s, max 19.19s, the same Syncope failure).
+
+Tests (`tests/test_scan_timing.py`, 16 passing): every one of the 64 dataset paths resolves inside the repo; fail-closed for `..`, absolute, empty and missing `source_path` values and for four malformed dataset files; a real end-to-end `main.py` subprocess run through `main()` with JSON output; an empty directory (exit 1, no report) is marked failed, not completed; an empty project list and a non-directory path fail closed; any failed scan makes the command exit 1; summary statistics ignore failed scans; the console render shows a failed scan.
+
+**Why:** It turns a proposal metric that was never measured into a reported result instead of a logged deviation. Timing the real CLI, not the in-process pipeline, gives the number a developer would actually wait for.
+
+**Effect on thesis chapters:** Chapter 3 describes the timing method and the machine. Chapter 4 reports the figures above: under 3 seconds for every controlled project, under 19 seconds for every completed real repository up to 702 Java files, and peak memory under 240 MiB. This supports the "runs locally on a 16GB laptop" constraint with measurement, not assertion. Chapter 4 and 5 must also report the Syncope failure honestly: very large codebases can hit the contained native crash, so they cannot always be scanned whole.
+
+**Freeze/handoff:** New evaluation module. No Layer 1-5 file changed. Recommend a fresh-session review.
+
+## [2026-10-26] - Layer 5 reopened narrowly: fixed per-CWE remediation advice in the report
+**What the plan said:** The approved proposal promised developer-facing remediation recommendations in the final report. Layer 5 was frozen (2026-07-30) without them. It produced the SHAP table and the plain-language summary only, a gap found while checking the proposal against the code earlier on 2026-10-26.
+
+**What we actually did / found:** Added `vibeguard/layer5_report/remediation.py`, exported from `vibeguard.layer5_report`. It holds one fixed, reviewed piece of advice per target CWE (CWE-798, CWE-284, CWE-287, CWE-20 and CWE-1035). `build_remediation_advice` groups a scan's scored findings by CWE and orders the categories by their highest Layer 3 score (ties by CWE id), so "what to fix first" follows the deterministic rubric, not the ML model. `report.py` renders a new "How to Fix" table after the plain-language summary, and leaves it out for a scan with no findings. No text is generated per finding, no model output feeds it, and no detection, scoring or prediction logic changed. The file and line of each finding stay in the existing Layers 1-3 findings table. A CWE without advice fails closed (`ValueError`) instead of being left out of the report.
+
+Tests (`tests/test_layer5_remediation.py`, 9 new; the existing Layer 5 tests still pass): every CWE that Layer 2 accepts has advice; an empty scan gives no advice; grouping and counts; ordering by highest score across all five CWEs; the highest-scoring finding per CWE sets the row; ties are broken by CWE id; an unknown CWE fails closed; the real console render shows the table, and a clean scan omits it. Checked by hand against `vibe-coded-disaster-service`: four rows in score order, CWE-798 (critical) first.
+
+**Why:** Closes a proposal promise that examiners will check against the report. It also completes the developer use case: what was found, where (file and line), why it was rated as it was (SHAP and summary) and how to fix it. A fixed lookup was chosen over generated advice because every line can be reviewed and the same weakness always gets the same advice.
+
+**Effect on thesis chapters:** Chapter 3 (Layer 5 design) describes the table and its ordering rule. Chapter 3's deviations section no longer lists remediation as missing, but should say it is per CWE category, not per finding. Chapter 4 can show the table in an example report.
+
+**Freeze/handoff:** Layer 5 re-frozen after this change, pending the fresh-session review recommended for all 2026-10-26 work.
+
+## [2026-10-26] - CWE-1035 reviewed across the eight real repositories: zero findings, one transitive false negative
+**What the plan said:** The 2026-10-23 entry left CWE-1035 as the only category not yet reviewed in the real-repo sweep.
+
+**What we actually did / found:** Parsed every `pom.xml` and `build.gradle(.kts)` that a real scan discovers in the eight `.qa-repos` (204 build files: Syncope 136 POMs, xs2a 30, quarkus-super-heroes 10, petclinic-microservices 9, petclinic-rest 1, WebGoat 1, genie 16 Gradle, RealWorld 1 Gradle) and ran `cwe_1035` on them with inherited versions resolved, exactly as `main.py` does. Only build files were parsed, so the known Tree-sitter native crash on Syncope's Java files could not interrupt the review. Result: 0 parse failures, **0 CWE-1035 findings**. Each of the four advisory artifacts was then checked by hand:
+- `log4j-core`: declared by genie without a version (managed by its Spring Boot 3 platform, not vulnerable). Syncope only lists it in an exclusion, and WebGoat only in a banned-dependency rule.
+- `jackson-databind`: declared by four xs2a modules without a version (managed by the Spring Boot 3.4.3 BOM, not vulnerable).
+- `commons-collections`: WebGoat defines a `commons-collections.version` property of 3.2.1, below the 3.2.2 fix, but no dependency uses it. No finding is correct.
+- `snakeyaml`: not declared anywhere. **One real false negative:** the RealWorld app uses Spring Boot 2.6.3, whose managed SnakeYAML is a 1.x release (CVE-2022-1471, fixed in 2.0), pulled in transitively by its starters. VibeGuard reads declared dependencies only and resolves neither BOM imports nor transitive dependencies, so it cannot see it.
+
+No code changed.
+
+**Why:** Completes the real-repo review for RQ6 with all five categories covered.
+
+**Effect on thesis chapters:** Chapter 4 (RQ6): CWE-1035 produced no false positives on real repositories, but this is weak evidence. With a four-entry advisory list and only declared dependencies, the rule is almost always silent on current codebases. Chapter 5 names the two limits: the small offline advisory list, and no BOM or transitive dependency resolution. Future work: an offline export of a full advisory database (for example OSV) and resolving the effective dependency tree, both still without network calls at scan time.
+
+**Freeze/handoff:** Review only. Layer 1 stays frozen. This closes the real-repo evaluation track for the thesis. No further repositories will be added (student decision, 2026-10-26).

@@ -12,6 +12,7 @@ from typing import cast
 import pytest
 
 from evaluation import evaluate
+from vibeguard.layer4_ml import EvaluationResult, MLRiskLabel, ProjectPrediction
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REAL_CONTRACT_PATH = REPO_ROOT / "data" / "labeled" / "layer4_random_forest_contract.json"
@@ -45,6 +46,17 @@ def test_build_evaluation_report_uses_real_contract_and_dataset() -> None:
     assert report.leave_one_out.accuracy > report.baseline.accuracy
     assert len(report.leave_one_out.predictions) == report.example_count
     assert len(report.baseline.predictions) == report.example_count
+    # Exact two-sided McNemar on the paired predictions (thesis Section 1.5,
+    # IMPLEMENTATION_LOG 2026-10-26): 13 vs. 5 discordant projects gives
+    # p = 2 * sum(C(18, k) for k <= 5) / 2**18 = 25232 / 262144, so H0 is
+    # not rejected at 0.05 despite the accuracy gap above.
+    assert report.mcnemar.both_correct == 18
+    assert report.mcnemar.model_only_correct == 13
+    assert report.mcnemar.baseline_only_correct == 5
+    assert report.mcnemar.both_wrong == 28
+    assert report.mcnemar.p_value == pytest.approx(25232 / 262144)
+    assert report.mcnemar.significance_level == 0.05
+    assert not report.mcnemar.null_hypothesis_rejected
 
 
 def test_evaluation_main_renders_summary(capsys: pytest.CaptureFixture[str]) -> None:
@@ -58,6 +70,9 @@ def test_evaluation_main_renders_summary(capsys: pytest.CaptureFixture[str]) -> 
     assert "Leave-One-Out Predictions" in output
     assert "Leave-One-Out Confusion Matrix" in output
     assert "0.484" in output
+    assert "Exact McNemar Test" in output
+    assert "0.0963" in output
+    assert "not rejected" in output
 
 
 def test_build_json_report_returns_machine_readable_summary() -> None:
@@ -75,6 +90,15 @@ def test_build_json_report_returns_machine_readable_summary() -> None:
     assert len(cast(list[object], leave_one_out["predictions"])) == 64
     assert baseline["accuracy"] == pytest.approx(23 / 64)
     assert len(cast(list[object], baseline["predictions"])) == 64
+    assert payload["mcnemar"] == {
+        "both_correct": 18,
+        "model_only_correct": 13,
+        "baseline_only_correct": 5,
+        "both_wrong": 28,
+        "p_value": pytest.approx(25232 / 262144),
+        "significance_level": 0.05,
+        "null_hypothesis_rejected": False,
+    }
 
 
 def test_evaluation_main_writes_json_export(tmp_path: Path) -> None:
@@ -147,6 +171,7 @@ def test_evaluation_main_writes_bundle_exports(
     assert "evaluation.schema.json" in readme_text
     assert "leave_one_out_predictions.csv" in readme_text
     assert "bundle_manifest.schema.json" in readme_text
+    assert "exact two-sided McNemar test" in readme_text
     evaluation_schema = json.loads(
         (bundle_dir / "evaluation.schema.json").read_text(encoding="utf-8")
     )
@@ -164,6 +189,16 @@ def test_evaluation_main_writes_bundle_exports(
         "in_sample",
         "leave_one_out",
         "baseline",
+        "mcnemar",
+    ]
+    assert evaluation_schema["properties"]["mcnemar"]["required"] == [
+        "both_correct",
+        "model_only_correct",
+        "baseline_only_correct",
+        "both_wrong",
+        "p_value",
+        "significance_level",
+        "null_hypothesis_rejected",
     ]
     assert evaluation_schema["properties"]["leave_one_out"]["properties"]["predictions"]["items"][
         "required"
@@ -255,3 +290,146 @@ def test_evaluation_main_fails_closed_for_uncreatable_bundle_output(
     assert "Evaluation failed: could not create evaluation artifact bundle" in (
         capsys.readouterr().err
     )
+
+
+def _paired_result(outcomes: list[tuple[int, bool]]) -> EvaluationResult:
+    """Build an EvaluationResult from (project index, predicted correctly) pairs."""
+    predictions = tuple(
+        ProjectPrediction(
+            index=index,
+            actual=MLRiskLabel.HIGH,
+            predicted=MLRiskLabel.HIGH if correct else MLRiskLabel.LOW,
+            confidence=1.0,
+        )
+        for index, correct in outcomes
+    )
+    return EvaluationResult(predictions=predictions, accuracy=0.0, macro_f1=0.0, confusion=())
+
+
+def _discordant_results(
+    model_only: int, baseline_only: int, concordant: int = 0
+) -> tuple[EvaluationResult, EvaluationResult]:
+    model: list[tuple[int, bool]] = []
+    baseline: list[tuple[int, bool]] = []
+    index = 0
+    for model_correct, baseline_correct, count in (
+        (True, False, model_only),
+        (False, True, baseline_only),
+        (True, True, concordant),
+    ):
+        for _ in range(count):
+            model.append((index, model_correct))
+            baseline.append((index, baseline_correct))
+            index += 1
+    return _paired_result(model), _paired_result(baseline)
+
+
+@pytest.mark.parametrize(
+    ("model_only", "baseline_only", "expected_p", "rejected"),
+    [
+        # Hand-worked: 2 * (1/2)**6 - the smallest all-one-way split that
+        # crosses 0.05.
+        (6, 0, 2 / 64, True),
+        # 2 * (1/2)**5 = 0.0625: one discordant project fewer does not.
+        (5, 0, 2 / 32, False),
+        # Direction must not matter for a two-sided test.
+        (0, 6, 2 / 64, True),
+        # An even split caps at 1.0 instead of doubling past it.
+        (3, 3, 1.0, False),
+        # No discordant projects means no evidence either way.
+        (0, 0, 1.0, False),
+    ],
+)
+def test_mcnemar_exact_test_matches_hand_worked_tables(
+    model_only: int, baseline_only: int, expected_p: float, rejected: bool
+) -> None:
+    model, baseline = _discordant_results(model_only, baseline_only, concordant=4)
+
+    result = evaluate.mcnemar_exact_test(model, baseline)
+
+    assert result.model_only_correct == model_only
+    assert result.baseline_only_correct == baseline_only
+    assert result.both_correct == 4
+    assert result.both_wrong == 0
+    assert result.p_value == pytest.approx(expected_p)
+    assert result.null_hypothesis_rejected is rejected
+
+
+def test_mcnemar_exact_test_counts_both_wrong_projects() -> None:
+    model = _paired_result([(0, False), (1, False), (2, True)])
+    baseline = _paired_result([(0, False), (1, True), (2, True)])
+
+    result = evaluate.mcnemar_exact_test(model, baseline)
+
+    assert (result.both_correct, result.model_only_correct) == (1, 0)
+    assert (result.baseline_only_correct, result.both_wrong) == (1, 1)
+
+
+def test_mcnemar_exact_test_pairs_by_index_not_by_position() -> None:
+    model = _paired_result([(0, True), (1, False)])
+    baseline = _paired_result([(1, False), (0, True)])
+
+    result = evaluate.mcnemar_exact_test(model, baseline)
+
+    assert result.both_correct == 1
+    assert result.both_wrong == 1
+    assert result.model_only_correct == result.baseline_only_correct == 0
+
+
+def test_mcnemar_exact_test_fails_closed_for_different_projects() -> None:
+    model = _paired_result([(0, True), (1, True)])
+    baseline = _paired_result([(0, True), (2, True)])
+
+    with pytest.raises(ValueError, match="same project indices"):
+        evaluate.mcnemar_exact_test(model, baseline)
+
+
+def test_mcnemar_exact_test_fails_closed_for_different_actual_labels() -> None:
+    model = _paired_result([(0, True)])
+    baseline = EvaluationResult(
+        predictions=(
+            ProjectPrediction(
+                index=0, actual=MLRiskLabel.LOW, predicted=MLRiskLabel.LOW, confidence=1.0
+            ),
+        ),
+        accuracy=1.0,
+        macro_f1=1.0,
+        confusion=(),
+    )
+
+    with pytest.raises(ValueError, match="different actual labels for project 0"):
+        evaluate.mcnemar_exact_test(model, baseline)
+
+
+def test_mcnemar_exact_test_fails_closed_for_duplicate_index() -> None:
+    model = _paired_result([(0, True), (0, False)])
+    baseline = _paired_result([(0, True)])
+
+    with pytest.raises(ValueError, match="duplicate leave-one-out project 0"):
+        evaluate.mcnemar_exact_test(model, baseline)
+
+
+def test_mcnemar_exact_test_fails_closed_for_empty_results() -> None:
+    with pytest.raises(ValueError, match="at least one leave-one-out prediction"):
+        evaluate.mcnemar_exact_test(_paired_result([]), _paired_result([]))
+
+
+@pytest.mark.parametrize("significance_level", [0.0, 1.0, -0.05, 1.5])
+def test_mcnemar_exact_test_rejects_invalid_significance_level(
+    significance_level: float,
+) -> None:
+    model, baseline = _discordant_results(1, 0)
+
+    with pytest.raises(ValueError, match="strictly between 0 and 1"):
+        evaluate.mcnemar_exact_test(model, baseline, significance_level=significance_level)
+
+
+def test_mcnemar_exact_test_stays_exact_for_large_discordant_counts() -> None:
+    # 600 vs. 400 discordant projects: far past where float factorials
+    # would overflow, so this checks the integer arithmetic path.
+    model, baseline = _discordant_results(600, 400)
+
+    result = evaluate.mcnemar_exact_test(model, baseline)
+
+    assert 0.0 < result.p_value < 1e-9
+    assert result.null_hypothesis_rejected

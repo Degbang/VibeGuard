@@ -10,14 +10,19 @@ module does not modify any Layer 1-5 detection, scoring, or
 classification logic - it only re-runs the existing frozen pipeline and
 reports agreement statistics against an independent human baseline.
 
-The committed survey has 3 raters, 20 cases each - a real, blind panel,
+The committed survey has 4 raters, 20 cases each - a real, blind panel,
 but small enough that it should be read as exploratory/qualitative
-evidence, not a statistically powered validation. To make that legible
-rather than asserted, this module also reports how much the 3 raters
-agreed with *each other* (``summarize_inter_rater_agreement``) alongside
-how much VibeGuard's signals agree with their median - a reader can then
-judge whether "VibeGuard agrees with the human median" is meaningful
-given how much the humans themselves agreed.
+evidence, not a statistically powered validation. Raters 1-3 answered
+the original case wording (the CSV header); Rater 4 answered a later
+plain-language rewrite of the same cases with the same facts (see
+IMPLEMENTATION_LOG.md, 2026-10-26). A fifth Tally submission was a
+second response from Rater 3 and is deliberately excluded, keeping only
+that rater's first, independent answer. To make the panel's weight
+legible rather than asserted, this module also reports how much the
+raters agreed with *each other* (``summarize_inter_rater_agreement``)
+alongside how much VibeGuard's signals agree with their median - a
+reader can then judge whether "VibeGuard agrees with the human median"
+is meaningful given how much the humans themselves agreed.
 
 When run as a script (``python -m evaluation.human_baseline``, not
 imported and called as ``main()`` directly), this re-runs the frozen
@@ -150,13 +155,16 @@ class InterRaterAgreementSummary:
 
     Computed from ``CaseComparison.human_spread`` (max ordinal minus min
     ordinal among that case's raters), independent of any VibeGuard
-    signal. This exists so a reader isn't left to assume the 3-rater
+    signal. This exists so a reader isn't left to assume the rater
     panel was internally consistent just because VibeGuard's signals
     happen to track their median - a low inter-rater agreement score
     would mean that median is a weak reference point in the first place.
+    Spread can only grow as raters are added, so these counts are not
+    comparable across panels of different ``rater_count``.
     """
 
     case_count: int
+    rater_count: int
     exact_agreement_count: int
     within_one_level_count: int
     mean_spread: float
@@ -174,10 +182,17 @@ def summarize_inter_rater_agreement(
 
     Returns:
         Aggregate agreement across all cases.
+
+    Raises:
+        ValueError: If cases carry different numbers of human ratings.
     """
+    rater_counts = {len(comparison.human_ratings) for comparison in comparisons}
+    if len(rater_counts) > 1:
+        raise ValueError("every case must carry the same number of human ratings")
     spreads = [comparison.human_spread for comparison in comparisons]
     return InterRaterAgreementSummary(
         case_count=len(spreads),
+        rater_count=rater_counts.pop() if rater_counts else 0,
         exact_agreement_count=sum(1 for spread in spreads if spread == 0),
         within_one_level_count=sum(1 for spread in spreads if spread <= 1),
         mean_spread=statistics.mean(spreads) if spreads else 0.0,
@@ -197,8 +212,8 @@ def load_survey_responses(csv_path: Path) -> tuple[SurveyResponse, ...]:
 
     Raises:
         ValueError: If the file has no columns starting with ``Case ``,
-            or has a different number of case columns than
-            ``CASE_PROJECT_MAP`` expects.
+            has a different number of case columns than
+            ``CASE_PROJECT_MAP`` expects, or lists the same rater twice.
     """
     with csv_path.open(newline="", encoding="utf-8-sig") as handle:
         rows = list(csv.reader(handle))
@@ -213,16 +228,21 @@ def load_survey_responses(csv_path: Path) -> tuple[SurveyResponse, ...]:
     rater_id_index = header.index("Your name or initials")
 
     responses: list[SurveyResponse] = []
+    seen_rater_ids: set[str] = set()
     for row in rows[1:]:
         if not row or not row[0].strip():
             continue
+        rater_id = row[rater_id_index].strip()
+        if rater_id in seen_rater_ids:
+            # A repeat submission is not an independent rating; letting it
+            # through would silently double one person's weight in the median.
+            raise ValueError(f"rater {rater_id!r} appears more than once")
+        seen_rater_ids.add(rater_id)
         ratings_by_case = {
             case_id: row[column_index].strip()
             for case_id, column_index in zip(CASE_PROJECT_MAP, case_column_indices, strict=True)
         }
-        responses.append(
-            SurveyResponse(rater_id=row[rater_id_index].strip(), ratings_by_case=ratings_by_case)
-        )
+        responses.append(SurveyResponse(rater_id=rater_id, ratings_by_case=ratings_by_case))
     return tuple(responses)
 
 
@@ -347,9 +367,15 @@ def summarize_agreement(
             returning that signal's label, or ``None`` if unavailable
             for that case (excluded from the summary, not treated as
             disagreement).
+
+    The exact-match and within-one-level counts measure distance to the
+    nearest risk level the human median sits on (see
+    ``_distance_to_nearest_median_level``). The two mean distances are
+    measured against the median itself.
     """
     distances: list[float] = []
     signed_distances: list[float] = []
+    level_distances: list[float] = []
     excluded = 0
     for comparison in comparisons:
         label = signal_selector(comparison)
@@ -360,8 +386,11 @@ def summarize_agreement(
         signed = signal_ordinal - comparison.human_median_ordinal
         signed_distances.append(signed)
         distances.append(abs(signed))
-    exact_match_count = sum(1 for distance in distances if distance == 0)
-    within_one_level_count = sum(1 for distance in distances if distance <= 1)
+        level_distances.append(
+            _distance_to_nearest_median_level(signal_ordinal, comparison.human_median_ordinal)
+        )
+    exact_match_count = sum(1 for distance in level_distances if distance == 0)
+    within_one_level_count = sum(1 for distance in level_distances if distance <= 1)
     return AgreementSummary(
         signal_name=signal_name,
         compared_case_count=len(distances),
@@ -371,6 +400,20 @@ def summarize_agreement(
         mean_absolute_distance=statistics.mean(distances) if distances else 0.0,
         mean_signed_distance=statistics.mean(signed_distances) if signed_distances else 0.0,
     )
+
+
+def _distance_to_nearest_median_level(signal_ordinal: int, human_median_ordinal: float) -> float:
+    """Distance from a signal to the nearest risk level the human median sits on.
+
+    With an even number of raters the median can fall halfway between two
+    levels (e.g. 1.5, between Medium and High). Neither level is closer to
+    the panel than the other, so a signal on either one counts as an exact
+    match, and distance is measured to the nearer of the two.
+    """
+    distance = abs(signal_ordinal - human_median_ordinal)
+    if human_median_ordinal.is_integer():
+        return distance
+    return distance - 0.5
 
 
 def render_console_report(
@@ -420,7 +463,8 @@ def render_console_report(
     rater_table = Table(
         title=(
             "Human Baseline - Inter-Rater Agreement "
-            f"(n={inter_rater.case_count} cases, 3 raters - read as exploratory, not powered)"
+            f"(n={inter_rater.case_count} cases, {inter_rater.rater_count} raters - "
+            "read as exploratory, not powered)"
         )
     )
     rater_table.add_column("Exact Agreement (spread=0)")
@@ -472,6 +516,7 @@ def build_json_report(
         ],
         "inter_rater_agreement": {
             "case_count": inter_rater.case_count,
+            "rater_count": inter_rater.rater_count,
             "exact_agreement_count": inter_rater.exact_agreement_count,
             "within_one_level_count": inter_rater.within_one_level_count,
             "mean_spread": inter_rater.mean_spread,
