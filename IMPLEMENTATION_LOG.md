@@ -12754,3 +12754,28 @@ Tests: 16 new test cases (parametrised) covering findings 1-3, 6, 7, 9 and 11, p
 **Effect on thesis chapters:** Chapter 4 uses the corrected scan-time wording (about 3s per controlled project, about 20s for the largest completed repository) and can show the corrected CWE-287 advice. Chapter 3 states the Dietterich caveat. Chapter 5 can mention the unconfirmed genie case as one more instance of the transitive-dependency limit, clearly marked as unconfirmed.
 
 **Freeze/handoff:** Fixes made in the build session. The same independent agent re-checks the fix diff before merge and tag.
+
+## [2026-10-26] - Independent re-check of the QA fixes: clean; two nits logged, Part 1 merged and tagged v1.0
+**What the plan said:** The previous entry's fixes (commit 334ae13) were to be re-checked by the same independent agent before merge and tag.
+
+**What we actually did / found:** The agent reviewed `git diff daf0eac 334ae13`. Gates at 334ae13: 664 passed; mypy, ruff, black and `git diff --check` clean; CLAUDE.md and AGENTS.md identical; the log append-only. It confirmed each finding closed:
+- Ctrl+C orphans: the agent's reproduction left no scan running, with SIGINT sent at 0.5s, 5s (warm-up) and 26s (timed scan).
+- CWE-287 advice: consistent with both of the rule's messages.
+- A crash after the report marker: now not counted as completed.
+- The corrected scan-time wording and the 14 jackson-databind declarations: both verified.
+- Duplicate-rater, short-row and invalid-rating checks: all fail closed, and the real survey output is unchanged.
+- `--timeout` validation, the Section 8 bullet and the orchestrator `remediation` block: all confirmed.
+- The previous entry's test claim (17 cases fail on daf0eac) checks out.
+
+**Verdict: clean to merge to main and tag v1.0.** Two nits were left. They are logged here as limitations, not fixed, so v1.0 is exactly the reviewed code:
+- **Log precision (CWE-1035).** 3 of the 14 jackson-databind declarations are `tools.jackson.core:jackson-databind` (Jackson 3.x: Syncope 2, petclinic-rest 1). That is a different coordinate from the advisory's `com.fasterxml.jackson.core` entry, so it can never match it. "Past the 2.9.9 fix" applies to the other 11. The conclusion is unchanged. If Chapter 4 quotes the count, it should say 11 + 3 (Jackson 3).
+- **`scan_timing.py` traceback check.** It looks for "Traceback (most recent call last)" anywhere in stderr, and stderr can quote text from a scanned file (for example a YAML parse warning). A crafted config file can therefore make a completed scan count as failed. This only errs toward reporting a failure, needs a deliberately crafted file, and did not affect the final run (71/72 completed, the one failure being Syncope's known crash, exit 3). Future fix: only count stderr lines that start with the marker.
+- **Behaviour note.** Two rows with blank rater names but distinct Tally ids are now accepted. They were rejected before, but only by accident. The committed survey has no blank names.
+
+Part 1 merged to `main` (fast-forward) and tagged `v1.0` locally. Not pushed.
+
+**Why:** It closes the Section 11 build/QA loop with an independent verdict. Logging the nits instead of fixing them keeps the tag on reviewed code.
+
+**Effect on thesis chapters:** Chapter 4 quotes jackson-databind as 11 + 3 (Jackson 3) if it gives the number. Chapter 3 can cite v1.0 as the evaluated version of the tool. All numbers reported in the 2026-10-26 entries stand.
+
+**Freeze/handoff:** All five layers and the evaluation harness are frozen at v1.0. No further datasets or repositories are added. The remaining work is writing the thesis.
