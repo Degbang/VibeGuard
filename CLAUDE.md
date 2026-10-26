@@ -255,7 +255,7 @@ Current freeze status must be respected:
   microservices, deterministic leave-one-out evaluation metrics, and a
   trusted retraining-based model contract that avoids loading arbitrary
   serialized model artifacts.
-- Layer 5 SHAP explainability and reporting is frozen (passed independent adversarial QA 2026-07-30); reopen only for a blocking correctness issue.
+- Layer 5 SHAP explainability and reporting is frozen (passed independent adversarial QA 2026-07-30; narrowly reopened on 2026-10-26 to add the proposal's promised remediation advice, then re-frozen); reopen only for a blocking correctness issue.
 
 If a user asks to "test more" or "try to break it" after a layer is
 frozen, first clarify whether the request is:

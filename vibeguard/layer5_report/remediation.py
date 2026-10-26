@@ -32,9 +32,11 @@ _ADVICE_BY_CWE: dict[str, str] = {
         "intended callers can reach it."
     ),
     "CWE-287": (
-        "Authenticate the caller with the framework's own security before an endpoint "
-        "issues or returns a credential. Compare credentials by value, never with == "
-        "(for passwords, compare hashes with a PasswordEncoder)."
+        "Do not hand a credential back to whoever made the request: for a recovery, "
+        "reset or verification flow, send it out-of-band (for example by email or SMS), "
+        "and otherwise authenticate the caller first. Compare credentials in constant "
+        "time, never with == (MessageDigest.isEqual for tokens, PasswordEncoder.matches "
+        "for passwords)."
     ),
     "CWE-20": (
         "Add @Valid to each listed request body parameter so its Bean Validation "

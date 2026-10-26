@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import resource
@@ -37,10 +38,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MAIN_SCRIPT = _REPO_ROOT / "main.py"
 _DEFAULT_PROJECTS_JSON = _REPO_ROOT / "data" / "labeled" / "layer4_projects.json"
 # main.py exits 0 (clean) or 1 (findings) after a complete run, but also 1
-# after a scoring or reporting error. Only a run that also printed the
-# Layer 4 report counts as completed, so an error is never timed as a scan.
+# after a scoring or reporting error. A run counts as completed only if it
+# also printed the Layer 4 report and raised no uncaught exception: the
+# marker is the report's first table, so a crash later in the report would
+# otherwise still look complete.
 _COMPLETED_EXIT_CODES = frozenset({0, 1})
 _REPORT_MARKER = "VibeGuard Layer 4 - Project Risk Prediction"
+_TRACEBACK_MARKER = "Traceback (most recent call last)"
 # A backstop above main.py's own 300s supervisor budget, which fires first.
 _DEFAULT_TIMEOUT_SECONDS = 600.0
 
@@ -148,7 +152,11 @@ def time_project_scan(
     except subprocess.TimeoutExpired:
         return ScanTiming(resolved, java_file_count, time.perf_counter() - start, None, False)
     elapsed = time.perf_counter() - start
-    finished = completed.returncode in _COMPLETED_EXIT_CODES and _REPORT_MARKER in completed.stdout
+    finished = (
+        completed.returncode in _COMPLETED_EXIT_CODES
+        and _REPORT_MARKER in completed.stdout
+        and _TRACEBACK_MARKER not in completed.stderr
+    )
     return ScanTiming(resolved, java_file_count, elapsed, completed.returncode, finished)
 
 
@@ -300,7 +308,9 @@ def _run_main(project_path: Path, timeout_seconds: float) -> subprocess.Complete
     command = [sys.executable, str(_MAIN_SCRIPT), str(project_path)]
     # Its own session, so a timeout can kill main.py's supervised worker
     # too: killing only the direct child (the supervisor) left the worker
-    # running, still loading the CPU for every later timed scan.
+    # running, still loading the CPU for every later timed scan. The same
+    # session also keeps a terminal Ctrl+C from reaching the scan, so any
+    # interruption, not only a timeout, must kill the group here.
     with subprocess.Popen(
         command,
         cwd=_REPO_ROOT,
@@ -314,7 +324,7 @@ def _run_main(project_path: Path, timeout_seconds: float) -> subprocess.Complete
     ) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
+        except BaseException:
             _kill_process_group(process)
             process.communicate()
             raise
@@ -373,6 +383,16 @@ def _display_path(path: Path) -> str:
         return str(path)
 
 
+def _positive_finite_seconds(text: str) -> float:
+    try:
+        seconds = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number above 0, got {text!r}")
+    return seconds
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m evaluation.scan_timing",
@@ -389,7 +409,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--timeout",
-        type=float,
+        type=_positive_finite_seconds,
         default=_DEFAULT_TIMEOUT_SECONDS,
         help=f"Hard per-scan time limit in seconds (default: {_DEFAULT_TIMEOUT_SECONDS:.0f}).",
     )

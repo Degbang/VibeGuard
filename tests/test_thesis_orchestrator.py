@@ -212,6 +212,17 @@ def test_thesis_orchestrator_records_nonzero_scan_exit_code_but_succeeds(
     assert scan_report["finding_count"] >= 1
     assert scan_report["scored_finding_count"] >= 1
     assert scan_report["project_risk_report"]["predicted_label"] == "critical"
+    remediation = scan_report["project_risk_report"]["remediation"]
+    assert remediation, "a critical scan must carry its How to Fix advice"
+    assert remediation[0].keys() == {
+        "cwe_id",
+        "finding_count",
+        "highest_score",
+        "highest_severity",
+        "advice",
+    }
+    scores = [item["highest_score"] for item in remediation]
+    assert scores == sorted(scores, reverse=True)
     thesis_summary = json.loads((run_dir / "thesis_summary.json").read_text(encoding="utf-8"))
     thesis_summary_schema = json.loads(
         (run_dir / "thesis_summary.schema.json").read_text(encoding="utf-8")

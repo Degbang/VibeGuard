@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from rich.console import Console
@@ -244,3 +246,74 @@ def _process_exits_within(pid: int, *, seconds: float) -> bool:
             return True
         time.sleep(0.1)
     return False
+
+
+def test_ctrl_c_kills_the_supervised_worker_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression (2026-10-26 independent QA): the timeout fix put each scan
+    in its own session, so a terminal Ctrl+C no longer reached it, and only
+    a timeout killed the group. A KeyboardInterrupt while waiting must kill
+    the whole scan too."""
+    fake_main = tmp_path / "fake_main.py"
+    fake_main.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "worker = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "pathlib.Path(sys.argv[1], 'worker.pid').write_text(str(worker.pid))\n"
+        "time.sleep(60)\n"
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(scan_timing, "_MAIN_SCRIPT", fake_main)
+    real_communicate = subprocess.Popen.communicate
+    interrupted = False
+
+    def communicate_then_interrupt(
+        self: subprocess.Popen[str], *args: Any, **kwargs: Any
+    ) -> tuple[str, str]:
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            deadline = time.monotonic() + 10
+            while not (project / "worker.pid").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+        return real_communicate(self, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate_then_interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        scan_timing.time_project_scan(project, timeout_seconds=60)
+
+    worker_pid = int((project / "worker.pid").read_text())
+    assert _process_exits_within(worker_pid, seconds=10)
+
+
+def test_a_traceback_after_the_report_marker_is_not_a_completed_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression (2026-10-26 independent QA): the marker is the report's
+    first table, so a crash later in the report still exited 1 with the
+    marker printed and was counted as completed."""
+    fake_main = tmp_path / "fake_main.py"
+    fake_main.write_text(
+        "print('VibeGuard Layer 4 - Project Risk Prediction')\n"
+        "raise RuntimeError('crash after the first table')\n"
+    )
+    monkeypatch.setattr(scan_timing, "_MAIN_SCRIPT", fake_main)
+
+    timing = scan_timing.time_project_scan(tmp_path)
+
+    assert timing.exit_code == 1
+    assert timing.completed is False
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "soon"])
+def test_main_rejects_a_timeout_that_is_not_a_positive_finite_number(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        scan_timing.main([str(SMALL_PROJECT), "--timeout", value])
+
+    assert exit_info.value.code == 2
+    assert "--timeout" in capsys.readouterr().err

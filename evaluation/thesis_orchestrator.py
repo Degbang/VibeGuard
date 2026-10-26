@@ -842,6 +842,16 @@ def _project_risk_report_payload(report: ProjectRiskReport) -> dict[str, object]
             }
             for item in report.explanation.contributions
         ],
+        "remediation": [
+            {
+                "cwe_id": item.cwe_id,
+                "finding_count": item.finding_count,
+                "highest_score": item.highest_score,
+                "highest_severity": item.highest_severity.value,
+                "advice": item.advice,
+            }
+            for item in report.remediation
+        ],
     }
 
 

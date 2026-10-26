@@ -76,6 +76,8 @@ _RISK_ORDER: tuple[MLRiskLabel, ...] = (
     MLRiskLabel.CRITICAL,
 )
 _ORDINAL_BY_LABEL: dict[str, int] = {label.value: index for index, label in enumerate(_RISK_ORDER)}
+# Tally's own per-submission ids: repeated values mean a duplicated row.
+_SUBMISSION_ID_COLUMNS = ("Submission ID", "Respondent ID")
 
 # Each case in the survey describes one project's endpoint/config behavior
 # verbatim (no code shown to raters). Verified by hand against each
@@ -213,7 +215,8 @@ def load_survey_responses(csv_path: Path) -> tuple[SurveyResponse, ...]:
     Raises:
         ValueError: If the file has no columns starting with ``Case ``,
             has a different number of case columns than
-            ``CASE_PROJECT_MAP`` expects, or lists the same rater twice.
+            ``CASE_PROJECT_MAP`` expects, has a short row or an invalid
+            rating, or repeats a rater or submission.
     """
     with csv_path.open(newline="", encoding="utf-8-sig") as handle:
         rows = list(csv.reader(handle))
@@ -227,25 +230,67 @@ def load_survey_responses(csv_path: Path) -> tuple[SurveyResponse, ...]:
         )
     rater_id_index = header.index("Your name or initials")
 
+    id_column_indices = tuple(
+        header.index(name) for name in _SUBMISSION_ID_COLUMNS if name in header
+    )
+
     responses: list[SurveyResponse] = []
-    seen_rater_ids: set[str] = set()
-    for row in rows[1:]:
+    seen: set[tuple[str, str]] = set()
+    for row_number, row in enumerate(rows[1:], start=2):
         if not row or not row[0].strip():
             continue
+        if len(row) < len(header):
+            raise ValueError(
+                f"survey row {row_number} has {len(row)} columns, expected {len(header)}"
+            )
         rater_id = row[rater_id_index].strip()
-        if rater_id in seen_rater_ids:
-            # A repeated id would silently double one person's weight in the
-            # median. This only catches an exact repeat in the anonymised file:
-            # the real 2026-10-26 duplicate used two spellings of one name and
-            # was removed by hand before anonymising.
-            raise ValueError(f"rater {rater_id!r} appears more than once")
-        seen_rater_ids.add(rater_id)
-        ratings_by_case = {
-            case_id: row[column_index].strip()
-            for case_id, column_index in zip(CASE_PROJECT_MAP, case_column_indices, strict=True)
-        }
-        responses.append(SurveyResponse(rater_id=rater_id, ratings_by_case=ratings_by_case))
+        _reject_repeated_submission(header, row, rater_id, id_column_indices, seen)
+        responses.append(
+            SurveyResponse(
+                rater_id=rater_id,
+                ratings_by_case=_ratings_for_row(row, rater_id, case_column_indices),
+            )
+        )
     return tuple(responses)
+
+
+def _reject_repeated_submission(
+    header: list[str],
+    row: list[str],
+    rater_id: str,
+    id_column_indices: tuple[int, ...],
+    seen: set[tuple[str, str]],
+) -> None:
+    """Fail closed on a rater or submission that appears twice.
+
+    A repeat would silently double one person's weight in the median. Names
+    are compared case- and whitespace-insensitively, and Tally's submission
+    and respondent ids must be unique too. This still cannot catch one person
+    under two different names (the real 2026-10-26 duplicate), which has to
+    be removed by hand before anonymising.
+    """
+    keys = [("rater", " ".join(rater_id.split()).casefold())]
+    keys += [(header[index], row[index].strip()) for index in id_column_indices]
+    for kind, value in keys:
+        if value and (kind, value) in seen:
+            shown = rater_id if kind == "rater" else value
+            raise ValueError(f"{kind} {shown!r} appears more than once")
+        seen.add((kind, value))
+
+
+def _ratings_for_row(
+    row: list[str], rater_id: str, case_column_indices: list[int]
+) -> dict[str, str]:
+    ratings: dict[str, str] = {}
+    for case_id, column_index in zip(CASE_PROJECT_MAP, case_column_indices, strict=True):
+        rating = row[column_index].strip()
+        if rating.lower() not in _ORDINAL_BY_LABEL:
+            raise ValueError(
+                f"rater {rater_id!r} has an invalid rating {rating!r} for {case_id} "
+                "(expected Low, Medium, High or Critical)"
+            )
+        ratings[case_id] = rating
+    return ratings
 
 
 def collect_vibeguard_signals(

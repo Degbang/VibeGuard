@@ -406,3 +406,61 @@ def _fake_comparison(
             finding_count=0,
         ),
     )
+
+
+def _survey_csv(tmp_path: Path, rows: list[tuple[str, str, str, str]]) -> Path:
+    """Write a 20-case survey: rows of (submission id, respondent id, rater, rating)."""
+    header = "Submission ID,Respondent ID,Your name or initials," + ",".join(
+        f"Case {i:02d}" for i in range(1, 21)
+    )
+    lines = [header] + [
+        f"{sub},{resp},{rater}," + ",".join(rating for _ in range(20))
+        for sub, resp, rater, rating in rows
+    ]
+    csv_path = tmp_path / "survey.csv"
+    csv_path.write_text("\n".join(lines) + "\n")
+    return csv_path
+
+
+@pytest.mark.parametrize("variant", ["rater 1", "Rater  1", " RATER 1 "])
+def test_load_survey_responses_rejects_a_case_or_spacing_variant_of_a_rater(
+    tmp_path: Path, variant: str
+) -> None:
+    # Regression (2026-10-26 independent QA): these were accepted as a
+    # fifth rater, silently doubling Rater 1's weight.
+    csv_path = _survey_csv(tmp_path, [("a", "r1", "Rater 1", "Low"), ("b", "r2", variant, "Low")])
+
+    with pytest.raises(ValueError, match="appears more than once"):
+        human_baseline.load_survey_responses(csv_path)
+
+
+@pytest.mark.parametrize(
+    ("rows", "column"),
+    [
+        ([("a", "r1", "Rater 1", "Low"), ("a", "r2", "Rater 2", "Low")], "Submission ID"),
+        ([("a", "r1", "Rater 1", "Low"), ("b", "r1", "Rater 2", "Low")], "Respondent ID"),
+    ],
+)
+def test_load_survey_responses_rejects_a_repeated_tally_id_under_a_new_label(
+    tmp_path: Path, rows: list[tuple[str, str, str, str]], column: str
+) -> None:
+    csv_path = _survey_csv(tmp_path, rows)
+
+    with pytest.raises(ValueError, match=f"{column} .* appears more than once"):
+        human_baseline.load_survey_responses(csv_path)
+
+
+def test_load_survey_responses_rejects_a_short_row(tmp_path: Path) -> None:
+    csv_path = _survey_csv(tmp_path, [("a", "r1", "Rater 1", "Low")])
+    csv_path.write_text(csv_path.read_text() + "b,r2,Rater 2,Low\n")
+
+    with pytest.raises(ValueError, match="survey row 3 has 4 columns, expected 23"):
+        human_baseline.load_survey_responses(csv_path)
+
+
+@pytest.mark.parametrize("rating", ["", "Severe", "N/A"])
+def test_load_survey_responses_rejects_an_invalid_rating(tmp_path: Path, rating: str) -> None:
+    csv_path = _survey_csv(tmp_path, [("a", "r1", "Rater 1", rating)])
+
+    with pytest.raises(ValueError, match="invalid rating .* for case_01"):
+        human_baseline.load_survey_responses(csv_path)

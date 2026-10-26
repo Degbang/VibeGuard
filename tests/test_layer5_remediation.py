@@ -191,3 +191,15 @@ def test_built_report_carries_the_same_advice_it_renders(tmp_path: Path) -> None
     report = build_project_risk_report(tmp_path, model, findings)
 
     assert report.remediation == build_remediation_advice(findings)
+
+
+def test_cwe_287_advice_agrees_with_the_rule_for_recovery_flows() -> None:
+    """Regression (2026-10-26 independent QA): the advice said to
+    authenticate the caller first, which contradicts the rule's own message
+    for self-service recovery/reset flows, where the caller cannot
+    authenticate and the value must go out-of-band instead."""
+    from vibeguard.layer1_static.rules import cwe_287
+
+    assert "out-of-band" in cwe_287._UNGUARDED_ISSUANCE_MESSAGE
+    assert "out-of-band" in _ADVICE_BY_CWE["CWE-287"]
+    assert "constant time" in _ADVICE_BY_CWE["CWE-287"]

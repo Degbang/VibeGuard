@@ -12718,3 +12718,39 @@ Tests: 6 regression tests added (timeout kills the worker too, narrow `COLUMNS`,
 **Effect on thesis chapters:** Chapter 4 (RQ6, CWE-1035) must report the 76% unchecked figure next to the zero findings. Chapter 4's scan-time figures are the re-run values above. Chapter 3 (Layer 5) can say advice is built as part of the report and fails closed like the rest of Layer 5.
 
 **Freeze/handoff:** All findings are fixed and regression-tested. The fixes themselves were reviewed only in this same session. Recommendation: merge to `main` and tag v1.0. If strict session independence is wanted, a QA-only pass in a fresh session can be run first, without expecting further changes. After that, all five layers and the evaluation harness are frozen, and the remaining work is writing the thesis.
+
+## [2026-10-26] - Independent QA (fresh agent) of the Part 1 branch: two should-fix findings and the minor ones fixed, two log claims corrected
+**What the plan said:** The previous entry's QA was run in the same session that built the work. The student asked for one QA-only pass in a fresh session before merging and tagging v1.0, per Section 11.
+
+**What we actually did / found:** A fresh agent with no memory of the build reviewed `git diff main...part1-final-evaluation` (commits 9b4e3ed and daf0eac). It read this file and the related entries first, and made no changes to the repo. Its gates were all clean: 647 tests passed; mypy, ruff, black and `git diff --check` were clean; the log was confirmed append-only; CLAUDE.md and AGENTS.md were identical. It independently re-derived, and confirmed:
+- the McNemar counts and exact p (matching scipy on every table up to 60 discordant pairs each way), the chi-square and one-sided figures, and the power figures;
+- the 3- and 4-rater human-baseline tables;
+- the survey CSV's fidelity to the raw export, checked by script only, with no names printed;
+- all eight per-repo CWE-1035 unchecked-dependency counts (1,158 of 1,531);
+- the scan-timing figures against `scan_timing.json`;
+- that all six earlier regression tests fail on the pre-fix code.
+
+Its verdict was "not clean, but close". Every reported thesis number was correct, but two findings had to be fixed before tagging.
+
+Findings and resolution:
+1. **Should-fix, fixed: Ctrl+C orphaned scans.** The previous entry's timeout fix put each scan in its own session, so a terminal Ctrl+C no longer reached it, and only a timeout killed the group. Reproduced by the agent: SIGINT to `scan_timing` on genie left 2 `main.py` processes running (0 before that fix). Fix: `_run_main` kills the whole group on any exception (`BaseException`), then re-raises. Re-run with the agent's own reproduction script: no scan left running.
+2. **Should-fix, fixed: the CWE-287 advice contradicted the rule.** "Authenticate the caller first" is impossible in a self-service recovery or reset flow, where the rule's own message says the value must go out-of-band. The new advice: never hand a credential back to the requester; use out-of-band delivery for recovery, reset and verification flows, otherwise authenticate first; compare in constant time (`MessageDigest.isEqual`, `PasswordEncoder.matches`), never with `==`.
+3. **Minor, fixed:** a crash after the report's first table (the completion marker) still counted as a completed scan. A run with a traceback on stderr no longer counts.
+4. **Minor (log), corrected here.** The "Scan time per application" entry's chapter-effects line says "under 19 seconds for every completed real repository". With the final re-run figures (previous entry), genie took 19.30s, so that is false. Correct wording for Chapter 4: every controlled project took under about 3s (max 3.00s), and every completed real repository up to 702 Java files took under about 20s (max 19.30s).
+5. **Minor (log), corrected here.** The CWE-1035 entry's hand check listed jackson-databind only for xs2a. In fact it is declared 14 times, always without a version: Syncope 3 (Spring Boot 4.1.1), genie 5 (Spring Boot 2.7.18 or 3.x platforms), petclinic-rest 1 (Spring Boot 4.1.0 parent), WebGoat 1 (Spring Boot 4.1.0 parent) and xs2a 4 (Spring Boot 3.4.3 BOM). Every Jackson version those BOMs manage is well past the 2.9.9 fix, so the conclusion is unchanged. All 14 are part of the 76% unchecked figure.
+6. **Minor, fixed:** the duplicate-rater check compared exact strings only. "rater 1", "Rater  1" and a repeated Tally Submission ID or Respondent ID under a new label were all accepted as extra raters. Names are now compared case- and whitespace-insensitively, and the Tally ids must be unique. One person under two different names still cannot be caught automatically, and the docstring says so.
+7. **Nit, fixed:** `--timeout` now rejects values that are zero, negative, NaN, infinite or not a number (argparse exit 2).
+8. **Nit, fixed:** the Section 8 Layer 5 freeze bullet in CLAUDE.md/AGENTS.md now records the 2026-10-26 reopen.
+9. **Nit, fixed:** the orchestrator's `scan_report.json` now carries the remediation advice (`project_risk_report.remediation`). The plain-language summary is still not in it. That predates this branch and is unchanged.
+10. **Nit, for Chapter 3 wording:** Dietterich (1998) assessed McNemar on a single held-out test set. Here it is applied to pooled leave-one-out predictions, whose training sets overlap. The citation supports the choice of test, not this exact setup. Chapter 3 should say so. H0 is not rejected, so this cannot inflate the conclusion.
+11. **Pre-existing, fixed while in the file:** a survey row with too few columns raised an uncaught `IndexError`, and a blank rating failed with the message `''`. Both now fail closed with a clear `ValueError` naming the row, or the rater and case.
+
+Unconfirmed (logged, not acted on): genie's modules on the Spring Boot 2.7.18 BOM may pull SnakeYAML 1.x transitively (`genie-test-web` uses `spring-boot-starter-aop`). That would be a second transitive false negative of the same class as RealWorld's. It cannot be confirmed without resolving the Gradle dependency graph, which would mean running Gradle on untrusted third-party code, and this project never does that.
+
+Tests: 16 new test cases (parametrised) covering findings 1-3, 6, 7, 9 and 11, plus one tying the CWE-287 advice to the rule's message. Every case except `--timeout soon` (already rejected by argparse before) was confirmed to fail on the daf0eac code and pass on the fix. The orchestrator test now asserts the remediation block and its order. Full suite: 664 passed. black, ruff, mypy and `git diff --check` are clean. No scan processes are left after the run.
+
+**Why:** Finding 1 reopened the exact problem the previous fix closed, by another route. Finding 2 put advice in the report that an examiner would see contradicting the finding above it. The two log corrections stop Chapter 4 from quoting a false bound and an incomplete hand check.
+
+**Effect on thesis chapters:** Chapter 4 uses the corrected scan-time wording (about 3s per controlled project, about 20s for the largest completed repository) and can show the corrected CWE-287 advice. Chapter 3 states the Dietterich caveat. Chapter 5 can mention the unconfirmed genie case as one more instance of the transitive-dependency limit, clearly marked as unconfirmed.
+
+**Freeze/handoff:** Fixes made in the build session. The same independent agent re-checks the fix diff before merge and tag.
