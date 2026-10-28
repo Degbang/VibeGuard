@@ -221,3 +221,100 @@ def test_detect_in_java_ignores_safe_sql_on_tree_sitter_fallback(tmp_path: Path)
     result = parse_file(java_file)
     assert result.tree_sitter is not None
     assert detect_in_java(result) == ()
+
+
+def test_detect_in_java_treats_numeric_and_boolean_values_as_safe(tmp_path: Path) -> None:
+    """Regression (spring-petclinic-rest, 2026-10-28): an ``Integer`` id
+    concatenated into JPQL cannot carry SQL syntax. A ``String`` holding an
+    id, or a call whose type the rule cannot see, is still flagged."""
+    java_file = tmp_path / "PetTypeRepository.java"
+    java_file.write_text(
+        "public class PetTypeRepository {\n"
+        "    public void delete(PetType petType, int limit, boolean active) {\n"
+        "        Integer petTypeId = petType.getId();\n"
+        '        em.createQuery("DELETE FROM PetType p WHERE id=" + petTypeId);\n'
+        '        em.createQuery("SELECT p FROM Pet p WHERE active=" + active\n'
+        '            + " LIMIT " + limit);\n'
+        "        String petId = petType.getId().toString();\n"
+        '        em.createQuery("DELETE FROM Pet p WHERE id=" + petId);\n'
+        '        em.createQuery("DELETE FROM Visit v WHERE id=" + petType.getId());\n'
+        "    }\n"
+        "}\n"
+    )
+
+    findings = detect_in_java(parse_file(java_file))
+
+    assert sorted(f.line for f in findings) == [8, 9]
+
+
+def test_detect_in_java_treats_numeric_values_as_safe_on_tree_sitter_fallback(
+    tmp_path: Path,
+) -> None:
+    java_file = _tree_sitter_file(
+        tmp_path,
+        "    public void delete(PetType petType, long ownerId) {\n"
+        "        Integer petTypeId = petType.getId();\n"
+        '        em.createQuery("DELETE FROM PetType p WHERE id=" + petTypeId);\n'
+        '        em.createQuery("DELETE FROM Pet p WHERE owner=" + ownerId);\n'
+        "        String petId = petType.getId().toString();\n"
+        '        em.createQuery("DELETE FROM Pet p WHERE id=" + petId);\n'
+        "    }\n",
+    )
+
+    result = parse_file(java_file)
+    assert result.tree_sitter is not None
+    assert [f.line for f in detect_in_java(result)] == [13]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        'jdbcTemplate.execute("CREATE SCHEMA \\"" + username + "\\" authorization dba");',
+        'statement.execute("SET SCHEMA \\"" + username + "\\"");',
+        'jdbcTemplate.execute("DROP TABLE " + username);',
+        'jdbcTemplate.execute("GRANT SELECT ON reports TO " + username);',
+    ],
+)
+def test_detect_in_java_recognises_ddl_through_a_generic_execute(
+    tmp_path: Path, statement: str
+) -> None:
+    """Regression (WebGoat framework code, 2026-10-28): DDL passed to the
+    generic ``execute`` was not recognised as SQL text."""
+    java_file = tmp_path / "Schemas.java"
+    java_file.write_text(
+        "public class Schemas {\n" f"    public void run(String username) {{ {statement} }}\n" "}\n"
+    )
+
+    [finding] = detect_in_java(parse_file(java_file))
+
+    assert finding.line == 2
+
+
+def test_detect_in_java_recognises_ddl_on_tree_sitter_fallback(tmp_path: Path) -> None:
+    java_file = _tree_sitter_file(
+        tmp_path,
+        "    public void run(String username) {\n"
+        '        statement.execute("SET SCHEMA \\"" + username + "\\"");\n'
+        "    }\n",
+    )
+
+    [finding] = detect_in_java(parse_file(java_file))
+
+    assert finding.identifier == "statement.execute"
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        'executor.execute("create report " + name);',
+        'jobs.update("set priority " + name);',
+        'audit.execute("dropped " + name + " from the table view");',
+    ],
+)
+def test_detect_in_java_does_not_treat_plain_words_as_ddl(tmp_path: Path, statement: str) -> None:
+    java_file = tmp_path / "Jobs.java"
+    java_file.write_text(
+        "public class Jobs {\n" f"    public void run(String name) {{ {statement} }}\n" "}\n"
+    )
+
+    assert detect_in_java(parse_file(java_file)) == ()

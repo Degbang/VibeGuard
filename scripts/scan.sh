@@ -9,7 +9,7 @@
 # Examples:
 #   scripts/scan.sh ~/code/some-java-service
 #   scripts/scan.sh ~/code/some-java-service --timeout 10
-#   scripts/scan.sh ./pom.xml
+#   scripts/scan.sh ./src/main/java/com/example/UserRepository.java
 #
 # The target path is mounted read-only - the scanner never needs, and is
 # never given, write access to the project it's scanning.
@@ -44,7 +44,7 @@ if [[ -d "$RESOLVED_TARGET" ]]; then
   MOUNT_SOURCE="$RESOLVED_TARGET"
   CONTAINER_TARGET="/scan-target"
 else
-  # A single file (e.g. a lone pom.xml): mount its parent directory and
+  # A single file (e.g. one .java file): mount its parent directory and
   # point the scanner at the file's own name inside the container, since
   # Docker's -v always mounts a directory.
   MOUNT_SOURCE="$(dirname "$RESOLVED_TARGET")"

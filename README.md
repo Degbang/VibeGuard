@@ -41,13 +41,12 @@ inside a container with the exact pinned dependencies from `requirements.txt`.
 The project being scanned is mounted **read-only** - the scanner never writes
 to, executes, or evaluates any code in the project it's scanning, the same
 guarantee the native (non-Docker) path makes. Works for a directory or a
-single supported file (`pom.xml`, `build.gradle(.kts)`, a `.java` file, or a
-conventional config file):
+single supported file (a `.java` file or a conventional config file):
 
 ```bash
 scripts/scan.sh ~/code/some-java-service
 scripts/scan.sh ~/code/some-java-service --timeout 10   # extra args pass through
-scripts/scan.sh ./pom.xml
+scripts/scan.sh ./src/main/java/com/example/UserRepository.java
 ```
 
 To build and run the image manually instead of via the wrapper script:

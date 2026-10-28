@@ -20,6 +20,12 @@ queries never need. Deliberate limits, stated rather than implied away:
   is a false negative.
 - Upper-snake-case names (``TABLE_NAME``) are treated as constants by
   Java convention, without checking that they are ``static final``.
+- A local variable or parameter declared as a number or boolean
+  (``int``, ``Integer``, ``long``, ``BigDecimal``...) is treated as safe:
+  its text can never contain SQL syntax. A value of unknown type - a
+  method call such as ``pet.getId()``, or a ``String`` holding an id - is
+  still flagged, because the rule cannot see what it holds (found on
+  spring-petclinic-rest, 2026-10-28).
 - An ``ORDER BY`` column checked against an allowlist before being
   concatenated is still flagged - the check is invisible to this rule,
   and the message asks the reader to verify.
@@ -97,13 +103,46 @@ _AMBIGUOUS_SQL_SINKS = frozenset(
     {"execute", "query", "update", "sql", "find", "list", "stream", "count", "delete"}
 )
 _ALL_SINKS = _SQL_SINKS | _AMBIGUOUS_SQL_SINKS
+# SQL *structure*, not single keywords: a word like "from" or "where" alone also
+# appears in plain English passed to a generic call such as audit.execute(...).
+# Literal fragments are joined with newlines, so each fragment end is a "$".
+# The DDL/DCL patterns were added after the WebGoat review found
+# ``jdbcTemplate.execute("CREATE SCHEMA \"" + username + ...)`` missed
+# (2026-10-28).
 _SQL_TEXT = re.compile(
-    r"\b(select|insert|update|delete|from|where|values|order\s+by|group\s+by|join|having)\b"
-    r"|(=|<>|<|>|\blike)\s*'?\s*$",
-    re.IGNORECASE,
+    r"\bselect\b[\s\S]*\bfrom\b"
+    r"|\binsert\s+into\b|\bupdate\s+\S+\s+set\b|\bdelete\s+from\b"
+    r"|\b(order|group)\s+by\b"
+    r"|\bwhere\b[\s\S]*(=|<>|<|>|\blike\b|\bin\b)"
+    r"|(=|<>|<|>|\blike)\s*'?\s*$"
+    r"|\b(create|alter|drop|truncate)\s+(schema|table|user|index|view|database|sequence)\b"
+    r"|\bset\s+(schema|search_path|role)\b|\b(grant|revoke)\s+\w+[\s\S]*\bon\b",
+    re.IGNORECASE | re.MULTILINE,
 )
 _CONSTANT_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _STRING_BUILDERS = frozenset({"StringBuilder", "StringBuffer"})
+# Declared types whose text can never carry SQL syntax. ``char`` is left out
+# on purpose: a single character can be a quote.
+_NON_INJECTABLE_TYPES = frozenset(
+    {
+        "int",
+        "long",
+        "short",
+        "byte",
+        "double",
+        "float",
+        "boolean",
+        "Integer",
+        "Long",
+        "Short",
+        "Byte",
+        "Double",
+        "Float",
+        "Boolean",
+        "BigDecimal",
+        "BigInteger",
+    }
+)
 _BUILDER_APPENDS = frozenset({"append", "insert"})
 _MAX_LOCAL_DEPTH = 3
 _TREE_SITTER_LITERALS = frozenset(
@@ -138,6 +177,7 @@ class _LocalValues:
     assigned: dict[str, list[object]] = field(default_factory=dict)
     appended: dict[str, list[object]] = field(default_factory=dict)
     builders: set[str] = field(default_factory=set)
+    typed_safe: set[str] = field(default_factory=set)
     source: bytes = b""
 
 
@@ -182,7 +222,7 @@ def _is_non_constant_name(
     non-constant: it is exactly the shape an injected value takes. A local
     variable is constant only if everything assigned or appended to it is.
     """
-    if _CONSTANT_NAME.match(name):
+    if _CONSTANT_NAME.match(name) or name in values.typed_safe:
         return False
     contributions = values.assigned.get(name, []) + values.appended.get(name, [])
     if not contributions or depth >= _MAX_LOCAL_DEPTH:
@@ -200,7 +240,7 @@ def _builder_has_non_constant_append(
 
 
 def _looks_like_sql(texts: Sequence[str]) -> bool:
-    return any(_SQL_TEXT.search(text) for text in texts)
+    return _SQL_TEXT.search("\n".join(texts)) is not None
 
 
 def _sink_name(qualifier: str | None, member: str) -> str:
@@ -248,9 +288,14 @@ def _javalang_this_qualifiers(tree: javalang.tree.CompilationUnit) -> dict[int, 
 
 def _javalang_local_values(owner: javalang.ast.Node) -> _LocalValues:
     values = _LocalValues()
+    for parameter in getattr(owner, "parameters", None) or []:
+        if _javalang_is_non_injectable_type(parameter.type):
+            values.typed_safe.add(parameter.name)
     for _path, declaration in owner.filter(javalang.tree.LocalVariableDeclaration):
         declared_type = getattr(declaration.type, "name", "")
         for declarator in declaration.declarators:
+            if _javalang_is_non_injectable_type(declaration.type):
+                values.typed_safe.add(declarator.name)
             initializer = declarator.initializer
             created_type = getattr(getattr(initializer, "type", None), "name", "")
             if declared_type in _STRING_BUILDERS or (
@@ -270,6 +315,12 @@ def _javalang_local_values(owner: javalang.ast.Node) -> _LocalValues:
         if call.member in _BUILDER_APPENDS and call.qualifier and call.arguments:
             values.appended.setdefault(call.qualifier, []).append(call.arguments[-1])
     return values
+
+
+def _javalang_is_non_injectable_type(type_node: object) -> bool:
+    if getattr(type_node, "dimensions", None):
+        return False
+    return getattr(type_node, "name", "") in _NON_INJECTABLE_TYPES
 
 
 def _check_javalang_call(
@@ -436,6 +487,7 @@ def _detect_in_tree_sitter_java(parsed_file: ParsedFile) -> tuple[Finding, ...]:
         if body is None:
             continue
         values = _tree_sitter_local_values(parsed.source, body)
+        _record_tree_sitter_parameters(owner, values)
         for node in ts_walk(body):
             if node.type != "method_invocation":
                 continue
@@ -470,6 +522,17 @@ def _tree_sitter_local_values(source: bytes, body: Node) -> _LocalValues:
     return values
 
 
+def _record_tree_sitter_parameters(owner: Node, values: _LocalValues) -> None:
+    parameters = ts_child_by_field(owner, "parameters")
+    for parameter in ts_named_children(parameters) if parameters is not None else ():
+        type_node = ts_child_by_field(parameter, "type")
+        name_node = ts_child_by_field(parameter, "name")
+        if type_node is None or name_node is None:
+            continue
+        if _text(values, type_node) in _NON_INJECTABLE_TYPES:
+            values.typed_safe.add(_text(values, name_node))
+
+
 def _record_tree_sitter_declaration(declaration: Node, values: _LocalValues) -> None:
     type_node = ts_child_by_field(declaration, "type")
     declared_type = _text(values, type_node) if type_node is not None else ""
@@ -480,6 +543,8 @@ def _record_tree_sitter_declaration(declaration: Node, values: _LocalValues) -> 
         if name_node is None:
             continue
         name = _text(values, name_node)
+        if declared_type in _NON_INJECTABLE_TYPES:
+            values.typed_safe.add(name)
         value = ts_child_by_field(declarator, "value")
         if declared_type in _STRING_BUILDERS or (
             value is not None
