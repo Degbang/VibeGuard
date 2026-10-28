@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 
 from vibeguard.layer1_static.ast_parser import parse_file
-from vibeguard.layer1_static.rules.cwe_89 import CWE_ID, detect_in_java
+from vibeguard.layer1_static.rules.cwe_89 import CWE_ID, _looks_like_sql, detect_in_java
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -110,7 +111,7 @@ def test_detect_in_java_needs_sql_text_for_an_ambiguous_method_name(tmp_path: Pa
     assert [(f.line, f.identifier) for f in findings] == [(2, "repository.find")]
 
 
-def test_detect_in_java_follows_a_variable_only_three_assignments_deep(
+def test_detect_in_java_explains_a_variable_built_through_another_variable(
     tmp_path: Path,
 ) -> None:
     java_file = tmp_path / "Chain.java"
@@ -318,3 +319,264 @@ def test_detect_in_java_does_not_treat_plain_words_as_ddl(tmp_path: Path, statem
     )
 
     assert detect_in_java(parse_file(java_file)) == ()
+
+
+# --- cases checked on both parser paths (independent QA, 2026-10-28) ---------
+
+
+def _both_paths(tmp_path: Path, name: str, body: str) -> tuple[set[str], set[str]]:
+    """Run one method body through javalang and through Tree-sitter.
+
+    Returns each path's set of "sink (how)" labels, so a test can require
+    both the expected answer and agreement between the parsers.
+    """
+    javalang_file = tmp_path / f"{name}Javalang.java"
+    javalang_file.write_text(f"public class {name}Javalang {{\n{body}}}\n", encoding="utf-8")
+    tree_sitter_file = tmp_path / f"{name}TreeSitter.java"
+    tree_sitter_file.write_text(
+        f"public class {name}TreeSitter {{\n{_SWITCH_EXPRESSION}{body}}}\n", encoding="utf-8"
+    )
+    javalang_result = parse_file(javalang_file)
+    tree_sitter_result = parse_file(tree_sitter_file)
+    assert javalang_result.tree is not None, "javalang should parse the plain version"
+    assert tree_sitter_result.tree is None and tree_sitter_result.tree_sitter is not None
+
+    def labels(result: object) -> set[str]:
+        return {
+            f"{f.identifier} ({f.message.split('built at runtime (', 1)[1].split(') - ', 1)[0]})"
+            for f in detect_in_java(result)  # type: ignore[arg-type]
+        }
+
+    return labels(javalang_result), labels(tree_sitter_result)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        # Blocking finding 1: a builder that is constant throughout is safe,
+        # including the canonical "WHERE 1=1" + "AND x = ?" pattern.
+        (
+            "    public Object m(String name) {\n"
+            '        StringBuilder sql = new StringBuilder("SELECT * FROM users WHERE 1=1");\n'
+            '        sql.append(" AND name = ?");\n'
+            "        return jdbcTemplate.query(sql.toString(), mapper, name);\n"
+            "    }\n",
+            set(),
+        ),
+        (
+            "    public Object m() {\n"
+            "        StringBuilder sql =\n"
+            '            new StringBuilder("SELECT * FROM users WHERE active = 1");\n'
+            "        return jdbcTemplate.queryForList(sql.toString());\n"
+            "    }\n",
+            set(),
+        ),
+        # ...while a non-constant append anywhere in a chain is caught.
+        (
+            "    public Object m(String name) {\n"
+            "        StringBuilder sql = new StringBuilder();\n"
+            '        sql.append("SELECT * FROM users WHERE name = \'").append(name).append("\'");\n'
+            "        return jdbcTemplate.queryForList(sql.toString());\n"
+            "    }\n",
+            {"jdbcTemplate.queryForList (StringBuilder 'sql')"},
+        ),
+        (
+            "    public Object m(String name) {\n"
+            "        return jdbcTemplate.queryForList(\n"
+            '            new StringBuilder("SELECT * FROM t WHERE n = ")'
+            ".append(name).toString());\n"
+            "    }\n",
+            {"jdbcTemplate.queryForList (StringBuilder)"},
+        ),
+    ],
+)
+def test_detect_in_java_judges_string_builders_by_their_parts(
+    tmp_path: Path, body: str, expected: set[str]
+) -> None:
+    javalang_labels, tree_sitter_labels = _both_paths(tmp_path, "Builder", body)
+
+    assert javalang_labels == expected
+    assert tree_sitter_labels == expected
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        # Finding 2: formatted()/concat() on a constant, a local or a chain.
+        ("jdbcTemplate.queryForList(Q.formatted(name));", "formatted()"),
+        ("jdbcTemplate.queryForList(tpl.formatted(name));", "formatted()"),
+        ("jdbcTemplate.queryForList(base.concat(name));", "concat()"),
+        (
+            'jdbcTemplate.queryForList("SELECT * FROM t WHERE n = \'".concat(name).concat("\'"));',
+            "concat()",
+        ),
+        (
+            'jdbcTemplate.queryForList(String.format("SELECT * FROM t WHERE n = %s", name));',
+            "String.format",
+        ),
+        (
+            'jdbcTemplate.queryForList(String.join(" ", "SELECT * FROM t WHERE n =", name));',
+            "String.join",
+        ),
+        # Constant inputs build constant text, whatever the method.
+        ("jdbcTemplate.queryForList(Q.formatted(LIMIT));", None),
+        ('jdbcTemplate.queryForList(String.format("SELECT * FROM t LIMIT %d", LIMIT));', None),
+        ('jdbcTemplate.queryForList(String.join(" ", "SELECT *", "FROM t"));', None),
+        ('jdbcTemplate.queryForList("SELECT * FROM t".concat(" LIMIT 5"));', None),
+    ],
+)
+def test_detect_in_java_handles_string_building_calls_the_same_on_both_paths(
+    tmp_path: Path, statement: str, expected: str | None
+) -> None:
+    body = (
+        "    private static final String Q = \"SELECT * FROM t WHERE n = '%s'\";\n"
+        "    private static final int LIMIT = 5;\n"
+        "    public void m(String name) {\n"
+        "        String tpl = \"SELECT * FROM t WHERE n = '%s'\";\n"
+        '        String base = "SELECT * FROM t WHERE n = ";\n'
+        f"        {statement}\n"
+        "    }\n"
+    )
+
+    javalang_labels, tree_sitter_labels = _both_paths(tmp_path, "Joiners", body)
+
+    want = set() if expected is None else {f"jdbcTemplate.queryForList ({expected})"}
+    assert javalang_labels == want
+    assert tree_sitter_labels == want
+
+
+@pytest.mark.parametrize(
+    ("body", "flagged"),
+    [
+        # Finding 3: reassigning a variable from itself with constants is safe.
+        (
+            "    public Object m(String name) {\n"
+            '        String sql = "SELECT * FROM t WHERE 1=1";\n'
+            '        sql = sql + " AND name = ?";\n'
+            "        return jdbcTemplate.query(sql, mapper, name);\n"
+            "    }\n",
+            False,
+        ),
+        (
+            "    public Object m(String name) {\n"
+            '        String sql = "SELECT * FROM t WHERE 1=1";\n'
+            '        sql = sql + " AND name = \'" + name + "\'";\n'
+            "        return jdbcTemplate.queryForList(sql);\n"
+            "    }\n",
+            True,
+        ),
+        # A cycle through two variables still reaches the request value.
+        (
+            "    public Object m(String id) {\n"
+            '        String a = "SELECT * FROM t";\n'
+            "        String b = a;\n"
+            '        a = b + " WHERE id = " + id;\n'
+            "        return em.createNativeQuery(b);\n"
+            "    }\n",
+            True,
+        ),
+        # No depth limit any more: a long chain is followed to its source.
+        (
+            "    public Object m(String id) {\n"
+            '        String a = "SELECT * FROM t WHERE id = " + id;\n'
+            "        String b = a; String c = b; String d = c; String e = d; String f = e;\n"
+            "        return em.createNativeQuery(f);\n"
+            "    }\n",
+            True,
+        ),
+        # A ternary or a cast as the whole SQL argument.
+        (
+            "    public Object m(boolean all, String id) {\n"
+            "        return em.createNativeQuery(\n"
+            '            all ? "SELECT * FROM t" : "SELECT * FROM t WHERE id = " + id);\n'
+            "    }\n",
+            True,
+        ),
+        (
+            "    public Object m(String id) {\n"
+            '        return em.createNativeQuery((String) ("SELECT * FROM t WHERE id = " + id));\n'
+            "    }\n",
+            True,
+        ),
+        # Numbers, including unary minus, binary literals, varargs and arrays.
+        (
+            "    public Object m(int... ids) {\n"
+            '        return jdbcTemplate.queryForList("SELECT * FROM t WHERE id = " + ids[0]'
+            ' + " LIMIT " + -1 + " OFFSET " + 0b1010);\n'
+            "    }\n",
+            False,
+        ),
+        (
+            "    public Object m(long[] ids) {\n"
+            '        return jdbcTemplate.queryForList("SELECT * FROM t WHERE id = " + ids[0]);\n'
+            "    }\n",
+            False,
+        ),
+    ],
+)
+def test_detect_in_java_follows_variables_and_values_the_same_on_both_paths(
+    tmp_path: Path, body: str, flagged: bool
+) -> None:
+    javalang_labels, tree_sitter_labels = _both_paths(tmp_path, "Values", body)
+
+    assert bool(javalang_labels) is flagged
+    assert javalang_labels == tree_sitter_labels
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # Finding 7: text ending in "=" is not SQL without a word and space
+        # before it, and "where ... in" needs an IN list.
+        'restTemplate.execute("https://api.example/users?id=" + id, method, cb, ex);',
+        'ldap.find("(uid=" + id + ")");',
+        'cache.delete("session=" + id);',
+        'audit.execute("Note where user in group " + id);',
+    ],
+)
+def test_detect_in_java_does_not_read_urls_filters_or_prose_as_sql(
+    tmp_path: Path, statement: str
+) -> None:
+    body = f"    public void m(String id) {{ {statement} }}\n"
+
+    javalang_labels, tree_sitter_labels = _both_paths(tmp_path, "Prose", body)
+
+    assert javalang_labels == set()
+    assert tree_sitter_labels == set()
+
+
+def test_detect_in_java_stays_fast_on_long_assignment_chains(tmp_path: Path) -> None:
+    """Finding 4: three 300-term constant chains took 56.7s before
+    memoisation; it must stay well inside a scan's time budget, and the
+    Tree-sitter path must not hit Python's recursion limit."""
+    chain_b = " + ".join(["a"] * 300)
+    chain_c = " + ".join(["b"] * 300)
+    chain_e = " + ".join(["c"] * 300)
+    body = (
+        "    public Object m(String p) {\n"
+        '        String a = "x";\n'
+        f"        String b = {chain_b};\n"
+        f"        String c = {chain_c};\n"
+        f"        jdbcTemplate.execute(p + {chain_e});\n"
+        f'        return jdbcTemplate.queryForList("SELECT * FROM t WHERE q = " + {chain_e});\n'
+        "    }\n"
+    )
+
+    start = time.perf_counter()
+    javalang_labels, tree_sitter_labels = _both_paths(tmp_path, "Chains", body)
+    elapsed = time.perf_counter() - start
+
+    assert javalang_labels == tree_sitter_labels == set()
+    assert elapsed < 10
+
+
+@pytest.mark.parametrize("keyword", ["select ", "where ", "grant x "])
+def test_looks_like_sql_is_linear_on_repeated_keywords(keyword: str) -> None:
+    """Finding 6: a single "select[\\s\\S]*from" pattern backtracked
+    quadratically (29s on 140 KB)."""
+    start = time.perf_counter()
+
+    result = _looks_like_sql([keyword * 20000])
+
+    assert result is False
+    assert time.perf_counter() - start < 1

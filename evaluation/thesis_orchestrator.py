@@ -654,7 +654,18 @@ def _execute_scan(
             error_message=f"No .java/config files found under {scan_path}",
         )
 
-    findings = scan_cli._run_rules(result)
+    try:
+        findings = scan_cli._run_rules(result)
+    except RecursionError:
+        return ScanExecution(
+            scan_path=scan_path,
+            result=result,
+            findings=(),
+            scored_findings=(),
+            final_report=None,
+            exit_code=1,
+            error_message=scan_cli.RULE_DEPTH_FAILURE,
+        )
     try:
         scored_findings = scan_cli._score_findings(findings)
     except ValueError as exc:

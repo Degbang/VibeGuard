@@ -291,3 +291,23 @@ def test_main_treats_a_build_file_only_project_as_nothing_found(
 
     assert exit_code == 1
     assert "No .java/config files found" in capsys.readouterr().err
+
+
+def test_main_fails_closed_when_a_file_nests_too_deeply_for_the_rules(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression (independent QA, 2026-10-28): a file with thousands of
+    chained "+" terms exceeds javalang's recursive tree walk, and the raw
+    RecursionError escaped as a traceback. It must be a controlled failure."""
+
+    def too_deep(_result: object) -> tuple[object, ...]:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(main, "_run_rules", too_deep)
+
+    exit_code = main.main([str(FIXTURES_DIR / "CleanService.java")])
+
+    assert exit_code == 1
+    err = capsys.readouterr().err
+    assert main.RULE_DEPTH_FAILURE in err
+    assert "Traceback" not in err

@@ -3,8 +3,9 @@
 Flags a call to a SQL execution API whose SQL argument is assembled at
 runtime instead of being a constant with bound parameters: concatenation
 with a non-constant value, ``String.format``/``String.join``,
-``.formatted()``/``.concat()``, a ``StringBuilder``/``StringBuffer`` with
-non-constant appends, or a local variable built in one of those ways.
+``.formatted()``/``.concat()`` with a non-constant part, a
+``StringBuilder``/``StringBuffer`` with a non-constant constructor
+argument or append, or a local variable built in one of those ways.
 Replaced CWE-1035 as the fifth target category on 2026-10-28 (see
 IMPLEMENTATION_LOG.md for the measured reason).
 
@@ -14,10 +15,11 @@ input reaches the string, only that the SQL text is not fixed at compile
 time - the shape every classic injection takes and that parameterised
 queries never need. Deliberate limits, stated rather than implied away:
 
-- Only local variables of the same method are followed, at most three
-  assignments deep. A field, a parameter used as the whole query, or a
-  helper method that returns SQL is not followed, so SQL built elsewhere
-  is a false negative.
+- Only local variables and parameters of the same method or constructor
+  are followed (through any number of assignments, with a cycle guard).
+  A field, a parameter used as the whole query, SQL built in another
+  method, and code in initializer blocks are not followed, so SQL built
+  there is a false negative.
 - Upper-snake-case names (``TABLE_NAME``) are treated as constants by
   Java convention, without checking that they are ``static final``.
 - A local variable or parameter declared as a number or boolean
@@ -31,9 +33,14 @@ queries never need. Deliberate limits, stated rather than implied away:
   and the message asks the reader to verify.
 - SQL in annotations (``@Query``) and in MyBatis XML is out of scope;
   annotation values are compile-time constants anyway.
+- Two identical calls on the same line produce one finding (Layer 2
+  deduplicates on CWE, file, line and identifier in any case).
 
 Both parser paths are implemented (Section 1 of CLAUDE.md): javalang
-first, Tree-sitter when javalang could not parse the file.
+first, Tree-sitter when javalang could not parse the file. Each local
+variable's properties are computed once per method (memoised), so long
+assignment chains cost linear, not cubic, time (independent QA,
+2026-10-28).
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, TypeVar
 
 import javalang
 from tree_sitter import Node
@@ -98,29 +106,41 @@ _SQL_SINKS = frozenset(
 # Generic names that also take SQL first (JdbcTemplate.query/update/execute,
 # JdbcClient/DatabaseClient.sql, Panache find/list/stream/count/delete) but
 # are common outside SQL too, so they are flagged only when the string's
-# literal parts look like SQL.
+# literal parts have SQL structure (``_looks_like_sql``).
 _AMBIGUOUS_SQL_SINKS = frozenset(
     {"execute", "query", "update", "sql", "find", "list", "stream", "count", "delete"}
 )
 _ALL_SINKS = _SQL_SINKS | _AMBIGUOUS_SQL_SINKS
-# SQL *structure*, not single keywords: a word like "from" or "where" alone also
-# appears in plain English passed to a generic call such as audit.execute(...).
+
+# SQL *structure*, never a lone keyword: "from" or "where" alone also appears
+# in plain English passed to a generic call such as audit.execute(...).
 # Literal fragments are joined with newlines, so each fragment end is a "$".
-# The DDL/DCL patterns were added after the WebGoat review found
-# ``jdbcTemplate.execute("CREATE SCHEMA \"" + username + ...)`` missed
-# (2026-10-28).
-_SQL_TEXT = re.compile(
-    r"\bselect\b[\s\S]*\bfrom\b"
-    r"|\binsert\s+into\b|\bupdate\s+\S+\s+set\b|\bdelete\s+from\b"
-    r"|\b(order|group)\s+by\b"
-    r"|\bwhere\b[\s\S]*(=|<>|<|>|\blike\b|\bin\b)"
-    r"|(=|<>|<|>|\blike)\s*'?\s*$"
-    r"|\b(create|alter|drop|truncate)\s+(schema|table|user|index|view|database|sequence)\b"
-    r"|\bset\s+(schema|search_path|role)\b|\b(grant|revoke)\s+\w+[\s\S]*\bon\b",
+# A comparison at a fragment end needs a word and a space before it
+# ("name = '"), so URLs ("?id="), LDAP filters ("(uid=") and keys
+# ("session=") do not count. DDL/DCL was added after the WebGoat review
+# found ``jdbcTemplate.execute("CREATE SCHEMA \\"" + username + ...)``
+# missed. No pattern spans the text with ``.*``: two-part shapes ("SELECT
+# ... FROM") are checked as two linear searches in ``_looks_like_sql``,
+# because a single ``select[\\s\\S]*from`` backtracks quadratically.
+_SQL_PHRASES = re.compile(
+    r"\binsert\s+into\b|\bupdate\s+\S+\s+set\b|\bdelete\s+from\b|\b(?:order|group)\s+by\b"
+    r"|\b(?:create|alter|drop|truncate)\s+(?:schema|table|user|index|view|database|sequence)\b"
+    r"|\bset\s+(?:schema|search_path|role)\b"
+    r"|\b\w+\s+(?:=|<>|<|>|like)\s*'?\s*$",
     re.IGNORECASE | re.MULTILINE,
+)
+_SQL_PAIRS = (
+    (re.compile(r"\bselect\b", re.IGNORECASE), re.compile(r"\bfrom\b", re.IGNORECASE)),
+    (
+        re.compile(r"\bwhere\b", re.IGNORECASE),
+        re.compile(r"=|<>|<|>|\blike\b|\bin\s*\(", re.IGNORECASE),
+    ),
+    (re.compile(r"\b(?:grant|revoke)\s+\w+", re.IGNORECASE), re.compile(r"\bon\b", re.IGNORECASE)),
 )
 _CONSTANT_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _STRING_BUILDERS = frozenset({"StringBuilder", "StringBuffer"})
+_BUILDER_APPENDS = frozenset({"append", "insert"})
+_STRING_JOINERS = frozenset({"formatted", "concat"})
 # Declared types whose text can never carry SQL syntax. ``char`` is left out
 # on purpose: a single character can be a quote.
 _NON_INJECTABLE_TYPES = frozenset(
@@ -143,15 +163,16 @@ _NON_INJECTABLE_TYPES = frozenset(
         "BigInteger",
     }
 )
-_BUILDER_APPENDS = frozenset({"append", "insert"})
-_MAX_LOCAL_DEPTH = 3
 _TREE_SITTER_LITERALS = frozenset(
     {
         "string_literal",
         "character_literal",
         "decimal_integer_literal",
         "hex_integer_literal",
+        "octal_integer_literal",
+        "binary_integer_literal",
         "decimal_floating_point_literal",
+        "hex_floating_point_literal",
         "true",
         "false",
         "null_literal",
@@ -163,6 +184,44 @@ _MESSAGE = (
     "request input, the query is injectable; pass values as bound parameters "
     "(? or :name placeholders) instead of building the SQL string"
 )
+
+_T = TypeVar("_T")
+
+
+@dataclass
+class _Memo:
+    """One per-variable property, computed once and guarded against cycles.
+
+    A name revisited while it is still being computed is an assignment
+    cycle (``sql = sql + "..."``). The revisit returns ``on_cycle``, which
+    adds nothing new, so the other assignments decide. A result computed
+    under someone else's cycle is not cached, because it may be missing a
+    contribution that flows back through that cycle; the outermost result
+    always is, since every path from it was followed.
+    """
+
+    results: dict[str, Any] = field(default_factory=dict)
+    visiting: set[str] = field(default_factory=set)
+    cycle_hits: int = 0
+
+    def resolve(self, name: str, compute: Callable[[], _T], on_cycle: _T) -> _T:
+        """Return ``name``'s cached property, computing it on first use."""
+        if name in self.results:
+            cached: _T = self.results[name]
+            return cached
+        if name in self.visiting:
+            self.cycle_hits += 1
+            return on_cycle
+        outermost = not self.visiting
+        hits_before = self.cycle_hits
+        self.visiting.add(name)
+        try:
+            result = compute()
+        finally:
+            self.visiting.discard(name)
+        if outermost or self.cycle_hits == hits_before:
+            self.results[name] = result
+        return result
 
 
 @dataclass
@@ -179,9 +238,18 @@ class _LocalValues:
     builders: set[str] = field(default_factory=set)
     typed_safe: set[str] = field(default_factory=set)
     source: bytes = b""
+    non_constant: _Memo = field(default_factory=_Memo)
+    reasons: _Memo = field(default_factory=_Memo)
+    texts: _Memo = field(default_factory=_Memo)
+
+    def contributions(self, name: str) -> list[object]:
+        """Every value assigned or appended to ``name``."""
+        return self.assigned.get(name, []) + self.appended.get(name, [])
 
 
-_NonConstant = Callable[[object, _LocalValues, int], bool]
+_NonConstant = Callable[[object, _LocalValues], bool]
+_Reason = Callable[[object, _LocalValues], "str | None"]
+_Texts = Callable[[object, _LocalValues], "tuple[str, ...]"]
 
 
 def detect_in_java(parsed_file: ParsedFile) -> tuple[Finding, ...]:
@@ -213,9 +281,7 @@ def detect_in_java(parsed_file: ParsedFile) -> tuple[Finding, ...]:
 # --- shared by both parser paths -------------------------------------------
 
 
-def _is_non_constant_name(
-    name: str, values: _LocalValues, depth: int, is_non_constant: _NonConstant
-) -> bool:
+def _name_is_non_constant(name: str, values: _LocalValues, is_non_constant: _NonConstant) -> bool:
     """Whether a bare name refers to a value not fixed at compile time.
 
     An unknown name (a parameter, a field, a lambda argument) counts as
@@ -224,23 +290,58 @@ def _is_non_constant_name(
     """
     if _CONSTANT_NAME.match(name) or name in values.typed_safe:
         return False
-    contributions = values.assigned.get(name, []) + values.appended.get(name, [])
-    if not contributions or depth >= _MAX_LOCAL_DEPTH:
+    contributions = values.contributions(name)
+    if not contributions:
         return True
-    return any(is_non_constant(value, values, depth + 1) for value in contributions)
+    return values.non_constant.resolve(
+        name, lambda: any(is_non_constant(value, values) for value in contributions), False
+    )
 
 
-def _builder_has_non_constant_append(
-    name: str, values: _LocalValues, depth: int, is_non_constant: _NonConstant
-) -> bool:
-    if name not in values.builders:
-        return False
-    contributions = values.assigned.get(name, []) + values.appended.get(name, [])
-    return any(is_non_constant(value, values, depth) for value in contributions)
+def _name_reason(
+    name: str, values: _LocalValues, reason_of: _Reason, is_non_constant: _NonConstant
+) -> str | None:
+    """Why a local variable's text is built at runtime, or ``None``."""
+    if _CONSTANT_NAME.match(name) or name in values.typed_safe:
+        return None
+
+    def compute() -> str | None:
+        for value in values.assigned.get(name, []):
+            reason = reason_of(value, values)
+            if reason is not None:
+                return f"variable '{name}' built by {reason}"
+        if any(is_non_constant(value, values) for value in values.appended.get(name, [])):
+            return f"variable '{name}' built by appending"
+        return None
+
+    return values.reasons.resolve(name, compute, None)
+
+
+def _name_texts(name: str, values: _LocalValues, texts_of: _Texts) -> tuple[str, ...]:
+    """Every literal fragment that flows into a local variable."""
+
+    def compute() -> tuple[str, ...]:
+        # Distinct fragments only: a fragment reached through many references
+        # would otherwise be copied once per reference, at every level.
+        return tuple(
+            dict.fromkeys(
+                text for value in values.contributions(name) for text in texts_of(value, values)
+            )
+        )
+
+    return values.texts.resolve(name, compute, ())
 
 
 def _looks_like_sql(texts: Sequence[str]) -> bool:
-    return _SQL_TEXT.search("\n".join(texts)) is not None
+    """Whether literal fragments have SQL structure, in linear time."""
+    text = "\n".join(texts)
+    if _SQL_PHRASES.search(text):
+        return True
+    for first, second in _SQL_PAIRS:
+        match = first.search(text)
+        if match is not None and second.search(text, match.end()):
+            return True
+    return False
 
 
 def _sink_name(qualifier: str | None, member: str) -> str:
@@ -292,19 +393,7 @@ def _javalang_local_values(owner: javalang.ast.Node) -> _LocalValues:
         if _javalang_is_non_injectable_type(parameter.type):
             values.typed_safe.add(parameter.name)
     for _path, declaration in owner.filter(javalang.tree.LocalVariableDeclaration):
-        declared_type = getattr(declaration.type, "name", "")
-        for declarator in declaration.declarators:
-            if _javalang_is_non_injectable_type(declaration.type):
-                values.typed_safe.add(declarator.name)
-            initializer = declarator.initializer
-            created_type = getattr(getattr(initializer, "type", None), "name", "")
-            if declared_type in _STRING_BUILDERS or (
-                isinstance(initializer, javalang.tree.ClassCreator)
-                and created_type in _STRING_BUILDERS
-            ):
-                values.builders.add(declarator.name)
-            if initializer is not None:
-                values.assigned.setdefault(declarator.name, []).append(initializer)
+        _record_javalang_declaration(declaration, values)
     for _path, assignment in owner.filter(javalang.tree.Assignment):
         target = assignment.expressionl
         if not isinstance(target, javalang.tree.MemberReference) or target.qualifier:
@@ -312,15 +401,50 @@ def _javalang_local_values(owner: javalang.ast.Node) -> _LocalValues:
         bucket = values.appended if assignment.type == "+=" else values.assigned
         bucket.setdefault(target.member, []).append(assignment.value)
     for _path, call in owner.filter(javalang.tree.MethodInvocation):
-        if call.member in _BUILDER_APPENDS and call.qualifier and call.arguments:
-            values.appended.setdefault(call.qualifier, []).append(call.arguments[-1])
+        if call.qualifier and call.member in _BUILDER_APPENDS and call.arguments:
+            # sb.append(a).append(b): javalang keeps the later appends as
+            # selectors of the first call, with no qualifier of their own.
+            appended = values.appended.setdefault(call.qualifier, [])
+            appended.append(call.arguments[-1])
+            appended.extend(_javalang_chained_appends(call))
     return values
 
 
+def _record_javalang_declaration(
+    declaration: javalang.tree.LocalVariableDeclaration, values: _LocalValues
+) -> None:
+    declared_type = getattr(declaration.type, "name", "")
+    for declarator in declaration.declarators:
+        initializer = declarator.initializer
+        if _javalang_is_non_injectable_type(declaration.type):
+            values.typed_safe.add(declarator.name)
+        if declared_type in _STRING_BUILDERS or _javalang_is_builder_creation(initializer):
+            values.builders.add(declarator.name)
+        if initializer is not None:
+            values.assigned.setdefault(declarator.name, []).append(initializer)
+
+
 def _javalang_is_non_injectable_type(type_node: object) -> bool:
-    if getattr(type_node, "dimensions", None):
-        return False
+    # An array (or varargs) of numbers holds only numbers, so its elements
+    # are as safe as a single one.
     return getattr(type_node, "name", "") in _NON_INJECTABLE_TYPES
+
+
+def _javalang_is_builder_creation(expr: object) -> bool:
+    return (
+        isinstance(expr, javalang.tree.ClassCreator)
+        and getattr(expr.type, "name", "") in _STRING_BUILDERS
+    )
+
+
+def _javalang_chained_appends(node: object) -> list[object]:
+    return [
+        selector.arguments[-1]
+        for selector in getattr(node, "selectors", None) or []
+        if isinstance(selector, javalang.tree.MethodInvocation)
+        and selector.member in _BUILDER_APPENDS
+        and selector.arguments
+    ]
 
 
 def _check_javalang_call(
@@ -332,142 +456,180 @@ def _check_javalang_call(
     if call.member not in _ALL_SINKS or not call.arguments:
         return None
     sql_argument = call.arguments[0]
-    how = _javalang_dynamic_reason(sql_argument, values, 0)
+    how = _javalang_dynamic_reason(sql_argument, values)
     if how is None:
         return None
     if call.member in _AMBIGUOUS_SQL_SINKS and not _looks_like_sql(
-        _javalang_literal_texts(sql_argument, values, 0)
+        _javalang_literal_texts(sql_argument, values)
     ):
         return None
     sink = _sink_name(call.qualifier or this_qualifiers.get(id(call)), call.member)
     return _finding(file_path, call.position.line if call.position else None, sink, how)
 
 
-def _javalang_dynamic_reason(expr: object, values: _LocalValues, depth: int) -> str | None:
+def _javalang_dynamic_reason(expr: object, values: _LocalValues) -> str | None:
     """Why ``expr`` builds SQL text at runtime, or ``None`` if it does not."""
-    selector_reason = _javalang_selector_reason(expr, values, depth)
+    selector_reason = _javalang_selector_reason(expr, values)
     if selector_reason is not None:
         return selector_reason
     if isinstance(expr, javalang.tree.BinaryOperation):
-        if expr.operator == "+" and _javalang_is_non_constant(expr, values, depth):
+        if expr.operator == "+" and _javalang_is_non_constant(expr, values):
             return "string concatenation"
         return None
+    if isinstance(expr, javalang.tree.TernaryExpression):
+        return _javalang_dynamic_reason(expr.if_true, values) or _javalang_dynamic_reason(
+            expr.if_false, values
+        )
+    if isinstance(expr, javalang.tree.Cast):
+        return _javalang_dynamic_reason(expr.expression, values)
     if isinstance(expr, javalang.tree.MethodInvocation):
-        return _javalang_call_reason(expr, values, depth)
+        return _javalang_call_reason(expr, values)
     if isinstance(expr, javalang.tree.ClassCreator):
-        return _javalang_builder_chain_reason(expr, values, depth)
+        return _javalang_builder_chain_reason(expr, values)
     if isinstance(expr, javalang.tree.MemberReference) and not expr.qualifier:
-        if _CONSTANT_NAME.match(expr.member) or depth >= _MAX_LOCAL_DEPTH:
-            return None
-        for value in values.assigned.get(expr.member, []):
-            reason = _javalang_dynamic_reason(value, values, depth + 1)
-            if reason is not None:
-                return f"variable '{expr.member}' built by {reason}"
-        if any(
-            _javalang_is_non_constant(value, values, depth + 1)
-            for value in values.appended.get(expr.member, [])
-        ):
-            return f"variable '{expr.member}' built by appending"
+        return _name_reason(
+            expr.member, values, _javalang_dynamic_reason, _javalang_is_non_constant
+        )
     return None
 
 
-def _javalang_selector_reason(expr: object, values: _LocalValues, depth: int) -> str | None:
-    """``"...".formatted(x)``, ``"...".concat(x)`` or ``sql.formatted(x)``."""
+def _javalang_selector_reason(expr: object, values: _LocalValues) -> str | None:
+    """``"...".formatted(x)`` or ``"...".concat(x)`` with a non-constant part."""
     for selector in getattr(expr, "selectors", None) or []:
-        if not isinstance(selector, javalang.tree.MethodInvocation):
-            continue
-        if selector.member == "formatted" and selector.arguments:
-            return "formatted()"
-        if selector.member == "concat" and any(
-            _javalang_is_non_constant(argument, values, depth) for argument in selector.arguments
+        if (
+            isinstance(selector, javalang.tree.MethodInvocation)
+            and selector.member in _STRING_JOINERS
+            and any(_javalang_is_non_constant(argument, values) for argument in selector.arguments)
         ):
-            return "concat()"
+            return f"{selector.member}()"
     return None
 
 
-def _javalang_call_reason(
-    call: javalang.tree.MethodInvocation, values: _LocalValues, depth: int
-) -> str | None:
-    if call.qualifier == "String" and call.member == "format" and len(call.arguments) > 1:
-        return "String.format"
-    if call.qualifier == "String" and call.member == "join":
-        if any(_javalang_is_non_constant(argument, values, depth) for argument in call.arguments):
-            return "String.join"
+def _javalang_call_reason(call: javalang.tree.MethodInvocation, values: _LocalValues) -> str | None:
+    arguments = list(call.arguments or [])
+    if call.qualifier == "String" and call.member in ("format", "join"):
+        checked = arguments[1:] if call.member == "format" else arguments
+        if any(_javalang_is_non_constant(argument, values) for argument in checked):
+            return f"String.{call.member}"
         return None
-    if call.member == "toString" and call.qualifier:
-        if _builder_has_non_constant_append(
-            call.qualifier, values, depth, _javalang_is_non_constant
+    if call.member in _STRING_JOINERS and call.qualifier:
+        # Q.formatted(x), tpl.formatted(x), base.concat(x): javalang parses
+        # a call on a name as a qualified invocation, not as selectors.
+        if _javalang_qualifier_is_non_constant(call.qualifier, values) or any(
+            _javalang_is_non_constant(argument, values) for argument in arguments
         ):
+            return f"{call.member}()"
+        return None
+    if call.member == "toString" and call.qualifier in values.builders:
+        if _name_is_non_constant(call.qualifier, values, _javalang_is_non_constant):
             return f"StringBuilder '{call.qualifier}'"
     return None
 
 
+def _javalang_qualifier_is_non_constant(qualifier: str, values: _LocalValues) -> bool:
+    if "." in qualifier:
+        return not _CONSTANT_NAME.match(qualifier.split(".")[-1])
+    return _name_is_non_constant(qualifier, values, _javalang_is_non_constant)
+
+
 def _javalang_builder_chain_reason(
-    creator: javalang.tree.ClassCreator, values: _LocalValues, depth: int
+    creator: javalang.tree.ClassCreator, values: _LocalValues
 ) -> str | None:
     """``new StringBuilder(...).append(x)...toString()`` in one expression."""
-    if getattr(creator.type, "name", "") not in _STRING_BUILDERS:
+    if not _javalang_is_builder_creation(creator):
         return None
-    selectors = creator.selectors or []
-    if not any(getattr(selector, "member", None) == "toString" for selector in selectors):
+    if not any(
+        getattr(selector, "member", None) == "toString" for selector in creator.selectors or []
+    ):
         return None
-    contributions = list(creator.arguments or []) + [
-        selector.arguments[-1]
-        for selector in selectors
-        if isinstance(selector, javalang.tree.MethodInvocation)
-        and selector.member in _BUILDER_APPENDS
-        and selector.arguments
-    ]
-    if any(_javalang_is_non_constant(value, values, depth) for value in contributions):
+    if _javalang_builder_is_non_constant(creator, values):
         return "StringBuilder"
     return None
 
 
-def _javalang_is_non_constant(expr: object, values: _LocalValues, depth: int) -> bool:
+def _javalang_builder_is_non_constant(
+    creator: javalang.tree.ClassCreator, values: _LocalValues
+) -> bool:
+    parts = list(creator.arguments or []) + _javalang_chained_appends(creator)
+    return any(_javalang_is_non_constant(part, values) for part in parts)
+
+
+def _javalang_is_non_constant(expr: object, values: _LocalValues) -> bool:
     """Whether ``expr`` carries a value not fixed at compile time."""
-    if _javalang_selector_reason(expr, values, depth) is not None:
+    if _javalang_selector_reason(expr, values) is not None:
         return True
     if isinstance(expr, javalang.tree.Literal):
         return False
     if isinstance(expr, javalang.tree.BinaryOperation):
-        return _javalang_is_non_constant(expr.operandl, values, depth) or _javalang_is_non_constant(
-            expr.operandr, values, depth
-        )
+        return any(_javalang_is_non_constant(part, values) for part in _javalang_operands(expr))
     if isinstance(expr, javalang.tree.TernaryExpression):
-        return _javalang_is_non_constant(expr.if_true, values, depth) or _javalang_is_non_constant(
-            expr.if_false, values, depth
+        return _javalang_is_non_constant(expr.if_true, values) or _javalang_is_non_constant(
+            expr.if_false, values
         )
+    if isinstance(expr, javalang.tree.Cast):
+        return _javalang_is_non_constant(expr.expression, values)
     if isinstance(expr, javalang.tree.MemberReference) and not expr.qualifier:
-        return _is_non_constant_name(expr.member, values, depth, _javalang_is_non_constant)
+        return _name_is_non_constant(expr.member, values, _javalang_is_non_constant)
     if isinstance(expr, javalang.tree.MemberReference):
         return not _CONSTANT_NAME.match(expr.member)
+    if isinstance(expr, javalang.tree.ClassCreator) and _javalang_is_builder_creation(expr):
+        return _javalang_builder_is_non_constant(expr, values)
+    if isinstance(expr, javalang.tree.MethodInvocation) and _javalang_builds_string(expr, values):
+        return _javalang_call_reason(expr, values) is not None
     return True
 
 
-def _javalang_literal_texts(expr: object, values: _LocalValues, depth: int) -> list[str]:
+def _javalang_operands(expr: javalang.tree.BinaryOperation) -> list[object]:
+    """The leaves of a binary expression tree, gathered iteratively.
+
+    A long concatenation is a binary tree one level deep per operator, so a
+    recursive descent can exceed Python's recursion limit.
+    """
+    operands: list[object] = []
+    stack: list[object] = [expr]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, javalang.tree.BinaryOperation):
+            stack.extend((current.operandr, current.operandl))
+        else:
+            operands.append(current)
+    return operands
+
+
+def _javalang_builds_string(call: javalang.tree.MethodInvocation, values: _LocalValues) -> bool:
+    """Calls whose result is constant whenever their inputs are."""
+    if call.qualifier == "String" and call.member in ("format", "join"):
+        return True
+    if call.member in _STRING_JOINERS and call.qualifier:
+        return True
+    return call.member == "toString" and call.qualifier in values.builders
+
+
+def _javalang_literal_texts(expr: object, values: _LocalValues) -> tuple[str, ...]:
     """Every string-literal fragment that contributes to ``expr``'s text."""
     if not isinstance(expr, javalang.ast.Node):
-        return []
+        return ()
     texts: list[str] = []
     for _path, node in expr.filter(javalang.ast.Node):
         if isinstance(node, javalang.tree.Literal):
             decoded = decode_java_string_literal(node.value)
             if decoded is not None:
                 texts.append(decoded)
-        elif depth < _MAX_LOCAL_DEPTH:
-            # A bare variable, or the qualifier of a call on one (``sb`` in
-            # ``sb.toString()``, which javalang keeps as a plain string).
-            name = _javalang_local_name(node)
-            for value in values.assigned.get(name, []) + values.appended.get(name, []):
-                texts.extend(_javalang_literal_texts(value, values, depth + 1))
-    return texts
+            continue
+        # A bare variable, or the qualifier of a call on one (``sb`` in
+        # ``sb.toString()``, which javalang keeps as a plain string).
+        name = _javalang_local_name(node)
+        if name:
+            texts.extend(_name_texts(name, values, _javalang_literal_texts))
+    return tuple(dict.fromkeys(texts))
 
 
 def _javalang_local_name(node: object) -> str:
     if isinstance(node, javalang.tree.MemberReference) and not node.qualifier:
         return str(node.member)
     if isinstance(node, javalang.tree.MethodInvocation) and node.qualifier:
-        return str(node.qualifier)
+        if "." not in node.qualifier:
+            return str(node.qualifier)
     return ""
 
 
@@ -486,8 +648,7 @@ def _detect_in_tree_sitter_java(parsed_file: ParsedFile) -> tuple[Finding, ...]:
         body = ts_child_by_field(owner, "body")
         if body is None:
             continue
-        values = _tree_sitter_local_values(parsed.source, body)
-        _record_tree_sitter_parameters(owner, values)
+        values = _tree_sitter_local_values(parsed.source, owner, body)
         for node in ts_walk(body):
             if node.type != "method_invocation":
                 continue
@@ -497,40 +658,55 @@ def _detect_in_tree_sitter_java(parsed_file: ParsedFile) -> tuple[Finding, ...]:
     return tuple(findings.values())
 
 
-def _tree_sitter_local_values(source: bytes, body: Node) -> _LocalValues:
+def _tree_sitter_local_values(source: bytes, owner: Node, body: Node) -> _LocalValues:
     values = _LocalValues(source=source)
+    _record_tree_sitter_parameters(owner, values)
     for node in ts_walk(body):
         if node.type == "local_variable_declaration":
             _record_tree_sitter_declaration(node, values)
         elif node.type == "assignment_expression":
-            left = ts_child_by_field(node, "left")
-            right = ts_child_by_field(node, "right")
-            operator = ts_child_by_field(node, "operator")
-            if left is None or right is None or left.type != "identifier":
-                continue
-            plus_assign = operator is not None and _text(values, operator) == "+="
-            bucket = values.appended if plus_assign else values.assigned
-            bucket.setdefault(_text(values, left), []).append(right)
+            _record_tree_sitter_assignment(node, values)
         elif node.type == "method_invocation":
             name = ts_child_by_field(node, "name")
-            target = ts_child_by_field(node, "object")
             arguments = _tree_sitter_arguments(node)
-            if name is None or target is None or target.type != "identifier" or not arguments:
+            if name is None or not arguments or _text(values, name) not in _BUILDER_APPENDS:
                 continue
-            if _text(values, name) in _BUILDER_APPENDS:
-                values.appended.setdefault(_text(values, target), []).append(arguments[-1])
+            # sb.append(a).append(b): each call's object chain ends at sb.
+            root = _tree_sitter_append_root(node, values)
+            if root is not None and root.type == "identifier":
+                values.appended.setdefault(_text(values, root), []).append(arguments[-1])
     return values
 
 
 def _record_tree_sitter_parameters(owner: Node, values: _LocalValues) -> None:
     parameters = ts_child_by_field(owner, "parameters")
     for parameter in ts_named_children(parameters) if parameters is not None else ():
-        type_node = ts_child_by_field(parameter, "type")
-        name_node = ts_child_by_field(parameter, "name")
+        type_node, name_node = _tree_sitter_parameter_parts(parameter)
         if type_node is None or name_node is None:
             continue
-        if _text(values, type_node) in _NON_INJECTABLE_TYPES:
+        if _element_type(_text(values, type_node)) in _NON_INJECTABLE_TYPES:
             values.typed_safe.add(_text(values, name_node))
+
+
+def _tree_sitter_parameter_parts(parameter: Node) -> tuple[Node | None, Node | None]:
+    """Type and name of a parameter, including varargs (``int... ids``).
+
+    Tree-sitter gives a varargs ``spread_parameter`` no ``type``/``name``
+    fields: its first named child is the type and its declarator holds the
+    name.
+    """
+    if parameter.type == "spread_parameter":
+        children = ts_named_children(parameter)
+        declarator = next((c for c in children if c.type == "variable_declarator"), None)
+        name = ts_child_by_field(declarator, "name") if declarator is not None else None
+        return (children[0] if children else None), name
+    return ts_child_by_field(parameter, "type"), ts_child_by_field(parameter, "name")
+
+
+def _element_type(type_text: str) -> str:
+    while type_text.endswith("[]"):
+        type_text = type_text[:-2].rstrip()
+    return type_text
 
 
 def _record_tree_sitter_declaration(declaration: Node, values: _LocalValues) -> None:
@@ -543,17 +719,34 @@ def _record_tree_sitter_declaration(declaration: Node, values: _LocalValues) -> 
         if name_node is None:
             continue
         name = _text(values, name_node)
-        if declared_type in _NON_INJECTABLE_TYPES:
+        if _element_type(declared_type) in _NON_INJECTABLE_TYPES:
             values.typed_safe.add(name)
         value = ts_child_by_field(declarator, "value")
-        if declared_type in _STRING_BUILDERS or (
-            value is not None
-            and value.type == "object_creation_expression"
-            and _tree_sitter_created_type(value, values) in _STRING_BUILDERS
-        ):
+        if declared_type in _STRING_BUILDERS or _tree_sitter_is_builder_creation(value, values):
             values.builders.add(name)
         if value is not None:
             values.assigned.setdefault(name, []).append(value)
+
+
+def _record_tree_sitter_assignment(assignment: Node, values: _LocalValues) -> None:
+    left = ts_child_by_field(assignment, "left")
+    right = ts_child_by_field(assignment, "right")
+    operator = ts_child_by_field(assignment, "operator")
+    if left is None or right is None or left.type != "identifier":
+        return
+    plus_assign = operator is not None and _text(values, operator) == "+="
+    bucket = values.appended if plus_assign else values.assigned
+    bucket.setdefault(_text(values, left), []).append(right)
+
+
+def _tree_sitter_append_root(call: Node, values: _LocalValues) -> Node | None:
+    current = ts_child_by_field(call, "object")
+    while current is not None and current.type == "method_invocation":
+        name = ts_child_by_field(current, "name")
+        if name is None or _text(values, name) not in _BUILDER_APPENDS:
+            return current
+        current = ts_child_by_field(current, "object")
+    return current
 
 
 def _check_tree_sitter_call(file_path: Path, call: Node, values: _LocalValues) -> Finding | None:
@@ -564,80 +757,77 @@ def _check_tree_sitter_call(file_path: Path, call: Node, values: _LocalValues) -
     member = _text(values, name_node)
     if member not in _ALL_SINKS:
         return None
-    how = _tree_sitter_dynamic_reason(arguments[0], values, 0)
+    how = _tree_sitter_dynamic_reason(arguments[0], values)
     if how is None:
         return None
     if member in _AMBIGUOUS_SQL_SINKS and not _looks_like_sql(
-        _tree_sitter_literal_texts(arguments[0], values, 0)
+        _tree_sitter_literal_texts(arguments[0], values)
     ):
         return None
     sink = _sink_name(_tree_sitter_qualifier(call, values), member)
     return _finding(file_path, ts_node_line(call), sink, how)
 
 
-def _tree_sitter_dynamic_reason(node: object, values: _LocalValues, depth: int) -> str | None:
+def _tree_sitter_dynamic_reason(node: object, values: _LocalValues) -> str | None:
     """Tree-sitter counterpart to ``_javalang_dynamic_reason``."""
     if not isinstance(node, Node):
         return None
-    node = _unwrap_parentheses(node)
+    node = _unwrap(node)
     if node.type == "binary_expression":
         operator = ts_child_by_field(node, "operator")
         if (
             operator is not None
             and _text(values, operator) == "+"
-            and _tree_sitter_is_non_constant(node, values, depth)
+            and _tree_sitter_is_non_constant(node, values)
         ):
             return "string concatenation"
         return None
+    if node.type == "ternary_expression":
+        return _tree_sitter_dynamic_reason(
+            ts_child_by_field(node, "consequence"), values
+        ) or _tree_sitter_dynamic_reason(ts_child_by_field(node, "alternative"), values)
+    if node.type == "cast_expression":
+        return _tree_sitter_dynamic_reason(ts_child_by_field(node, "value"), values)
     if node.type == "method_invocation":
-        return _tree_sitter_call_reason(node, values, depth)
+        return _tree_sitter_call_reason(node, values)
     if node.type == "identifier":
-        name = _text(values, node)
-        if _CONSTANT_NAME.match(name) or depth >= _MAX_LOCAL_DEPTH:
-            return None
-        for value in values.assigned.get(name, []):
-            reason = _tree_sitter_dynamic_reason(value, values, depth + 1)
-            if reason is not None:
-                return f"variable '{name}' built by {reason}"
-        if any(
-            _tree_sitter_is_non_constant(value, values, depth + 1)
-            for value in values.appended.get(name, [])
-        ):
-            return f"variable '{name}' built by appending"
+        return _name_reason(
+            _text(values, node), values, _tree_sitter_dynamic_reason, _tree_sitter_is_non_constant
+        )
     return None
 
 
-def _tree_sitter_call_reason(call: Node, values: _LocalValues, depth: int) -> str | None:
+def _tree_sitter_call_reason(call: Node, values: _LocalValues) -> str | None:
     name_node = ts_child_by_field(call, "name")
     member = _text(values, name_node) if name_node is not None else ""
     target = ts_child_by_field(call, "object")
     target_text = _text(values, target) if target is not None else ""
     arguments = _tree_sitter_arguments(call)
-    if member == "formatted" and arguments:
-        return "formatted()"
-    if member == "concat" and any(
-        _tree_sitter_is_non_constant(a, values, depth) for a in arguments
-    ):
-        return "concat()"
-    if target_text == "String" and member == "format" and len(arguments) > 1:
-        return "String.format"
-    if target_text == "String" and member == "join":
-        if any(_tree_sitter_is_non_constant(a, values, depth) for a in arguments):
-            return "String.join"
+    if target_text == "String" and member in ("format", "join"):
+        checked = arguments[1:] if member == "format" else arguments
+        if any(_tree_sitter_is_non_constant(argument, values) for argument in checked):
+            return f"String.{member}"
+        return None
+    if member in _STRING_JOINERS and target is not None:
+        # "...".concat(n).concat("'"): the receiver can be another such call.
+        if _tree_sitter_is_non_constant(target, values) or any(
+            _tree_sitter_is_non_constant(argument, values) for argument in arguments
+        ):
+            return f"{member}()"
         return None
     if member == "toString" and target is not None:
-        if target.type == "identifier" and _builder_has_non_constant_append(
-            target_text, values, depth, _tree_sitter_is_non_constant
-        ):
-            return f"StringBuilder '{target_text}'"
-        if _tree_sitter_builder_chain_is_dynamic(target, values, depth):
+        if target.type == "identifier" and target_text in values.builders:
+            if _name_is_non_constant(target_text, values, _tree_sitter_is_non_constant):
+                return f"StringBuilder '{target_text}'"
+            return None
+        if _tree_sitter_builder_chain_is_non_constant(target, values):
             return "StringBuilder"
     return None
 
 
-def _tree_sitter_builder_chain_is_dynamic(node: Node, values: _LocalValues, depth: int) -> bool:
+def _tree_sitter_builder_chain_is_non_constant(node: Node, values: _LocalValues) -> bool:
     """``new StringBuilder(...).append(x)...`` below a ``.toString()`` call."""
-    contributions: list[Node] = []
+    parts: list[Node] = []
     current: Node | None = node
     while current is not None and current.type == "method_invocation":
         name_node = ts_child_by_field(current, "name")
@@ -645,56 +835,98 @@ def _tree_sitter_builder_chain_is_dynamic(node: Node, values: _LocalValues, dept
         if name_node is None or _text(values, name_node) not in _BUILDER_APPENDS:
             return False
         if arguments:
-            contributions.append(arguments[-1])
+            parts.append(arguments[-1])
         current = ts_child_by_field(current, "object")
-    if current is None or current.type != "object_creation_expression":
+    if current is None or not _tree_sitter_is_builder_creation(current, values):
         return False
-    if _tree_sitter_created_type(current, values) not in _STRING_BUILDERS:
-        return False
-    contributions.extend(_tree_sitter_arguments(current))
-    return any(_tree_sitter_is_non_constant(value, values, depth) for value in contributions)
+    parts.extend(_tree_sitter_arguments(current))
+    return any(_tree_sitter_is_non_constant(part, values) for part in parts)
 
 
-def _tree_sitter_is_non_constant(node: object, values: _LocalValues, depth: int) -> bool:
+def _tree_sitter_is_non_constant(node: object, values: _LocalValues) -> bool:
     """Tree-sitter counterpart to ``_javalang_is_non_constant``."""
     if not isinstance(node, Node):
         return True
-    node = _unwrap_parentheses(node)
+    node = _unwrap(node)
     if node.type in _TREE_SITTER_LITERALS:
         return False
     if node.type == "binary_expression":
-        return _tree_sitter_is_non_constant(
-            ts_child_by_field(node, "left"), values, depth
-        ) or _tree_sitter_is_non_constant(ts_child_by_field(node, "right"), values, depth)
-    if node.type == "ternary_expression":
-        return _tree_sitter_is_non_constant(
-            ts_child_by_field(node, "consequence"), values, depth
-        ) or _tree_sitter_is_non_constant(ts_child_by_field(node, "alternative"), values, depth)
-    if node.type == "identifier":
-        return _is_non_constant_name(
-            _text(values, node), values, depth, _tree_sitter_is_non_constant
+        return any(
+            _tree_sitter_is_non_constant(part, values) for part in _tree_sitter_operands(node)
         )
+    if node.type == "ternary_expression":
+        return any(
+            _tree_sitter_is_non_constant(ts_child_by_field(node, branch), values)
+            for branch in ("consequence", "alternative")
+        )
+    if node.type == "unary_expression":
+        return _tree_sitter_is_non_constant(ts_child_by_field(node, "operand"), values)
+    if node.type == "cast_expression":
+        return _tree_sitter_is_non_constant(ts_child_by_field(node, "value"), values)
+    if node.type == "array_access":
+        return _tree_sitter_is_non_constant(ts_child_by_field(node, "array"), values)
+    if node.type == "identifier":
+        return _name_is_non_constant(_text(values, node), values, _tree_sitter_is_non_constant)
     if node.type == "field_access":
         field_node = ts_child_by_field(node, "field")
         return field_node is None or not _CONSTANT_NAME.match(_text(values, field_node))
+    if _tree_sitter_is_builder_creation(node, values):
+        return any(
+            _tree_sitter_is_non_constant(argument, values)
+            for argument in _tree_sitter_arguments(node)
+        )
+    if node.type == "method_invocation" and _tree_sitter_builds_string(node, values):
+        return _tree_sitter_call_reason(node, values) is not None
     return True
 
 
-def _tree_sitter_literal_texts(node: object, values: _LocalValues, depth: int) -> list[str]:
+def _tree_sitter_operands(node: Node) -> list[Node | None]:
+    """Tree-sitter counterpart to ``_javalang_operands``."""
+    operands: list[Node | None] = []
+    stack: list[Node | None] = [node]
+    while stack:
+        current = stack.pop()
+        if current is not None:
+            current = _unwrap(current)
+        if current is not None and current.type == "binary_expression":
+            stack.extend((ts_child_by_field(current, "right"), ts_child_by_field(current, "left")))
+        else:
+            operands.append(current)
+    return operands
+
+
+def _tree_sitter_builds_string(call: Node, values: _LocalValues) -> bool:
+    """Tree-sitter counterpart to ``_javalang_builds_string``."""
+    name_node = ts_child_by_field(call, "name")
+    member = _text(values, name_node) if name_node is not None else ""
+    target = ts_child_by_field(call, "object")
+    if target is None:
+        return False
+    if _text(values, target) == "String" and member in ("format", "join"):
+        return True
+    if member in _STRING_JOINERS:
+        return True
+    if member != "toString":
+        return False
+    if target.type == "identifier":
+        return _text(values, target) in values.builders
+    root = _tree_sitter_append_root(call, values)
+    return root is not None and _tree_sitter_is_builder_creation(root, values)
+
+
+def _tree_sitter_literal_texts(node: object, values: _LocalValues) -> tuple[str, ...]:
     """Tree-sitter counterpart to ``_javalang_literal_texts``."""
     if not isinstance(node, Node):
-        return []
+        return ()
     texts: list[str] = []
     for descendant in ts_walk(node):
         if descendant.type == "string_literal":
             decoded = ts_string_literal_value(values.source, descendant)
             if decoded is not None:
                 texts.append(decoded)
-        elif descendant.type == "identifier" and depth < _MAX_LOCAL_DEPTH:
-            name = _text(values, descendant)
-            for value in values.assigned.get(name, []) + values.appended.get(name, []):
-                texts.extend(_tree_sitter_literal_texts(value, values, depth + 1))
-    return texts
+        elif descendant.type == "identifier":
+            texts.extend(_name_texts(_text(values, descendant), values, _tree_sitter_literal_texts))
+    return tuple(dict.fromkeys(texts))
 
 
 def _tree_sitter_qualifier(call: Node, values: _LocalValues) -> str | None:
@@ -709,9 +941,11 @@ def _tree_sitter_qualifier(call: Node, values: _LocalValues) -> str | None:
     return None
 
 
-def _tree_sitter_created_type(creation: Node, values: _LocalValues) -> str:
-    type_node = ts_child_by_field(creation, "type")
-    return _text(values, type_node) if type_node is not None else ""
+def _tree_sitter_is_builder_creation(node: Node | None, values: _LocalValues) -> bool:
+    if node is None or node.type != "object_creation_expression":
+        return False
+    type_node = ts_child_by_field(node, "type")
+    return type_node is not None and _text(values, type_node) in _STRING_BUILDERS
 
 
 def _tree_sitter_arguments(call: Node) -> tuple[Node, ...]:
@@ -719,7 +953,7 @@ def _tree_sitter_arguments(call: Node) -> tuple[Node, ...]:
     return ts_named_children(arguments) if arguments is not None else ()
 
 
-def _unwrap_parentheses(node: Node) -> Node:
+def _unwrap(node: Node) -> Node:
     while node.type == "parenthesized_expression" and node.named_children:
         node = node.named_children[0]
     return node

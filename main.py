@@ -58,6 +58,10 @@ from vibeguard.layer4_ml import load_trusted_model_contract
 from vibeguard.layer5_report import build_project_risk_report, render_console_report
 
 _JAVA_SUFFIX = ".java"
+RULE_DEPTH_FAILURE = (
+    "Rule evaluation failed: a file nests expressions too deeply to analyse safely, "
+    "so no result is reported for this scan"
+)
 _DEFAULT_MODEL_CONTRACT = (
     Path(__file__).resolve().parent / "data" / "labeled" / "layer4_random_forest_contract.json"
 )
@@ -92,7 +96,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No .java/config files found under {args.path}", file=sys.stderr)
         return 1
 
-    findings = _run_rules(result)
+    try:
+        findings = _run_rules(result)
+    except RecursionError:
+        # A pathologically deep expression (thousands of chained "+" terms)
+        # exceeds javalang's recursive tree walk. Fail closed with a
+        # controlled message instead of a raw traceback (independent QA,
+        # 2026-10-28).
+        print(RULE_DEPTH_FAILURE, file=sys.stderr)
+        return 1
     try:
         scored_findings = _score_findings(findings)
     except ValueError as exc:

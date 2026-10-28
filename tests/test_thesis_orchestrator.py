@@ -319,3 +319,29 @@ def test_run_scan_reports_nothing_to_scan_for_a_build_file_only_project(
     assert report["error_message"] == f"No .java/config files found under {scan_path}"
     assert report["finding_count"] == 0
     assert report["project_risk_report"] is None
+
+
+def test_run_scan_fails_closed_when_a_file_nests_too_deeply_for_the_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan_path = tmp_path / "project"
+    scan_path.mkdir()
+    (scan_path / "App.java").write_text("public class App {}\n")
+
+    def too_deep(_result: object) -> tuple[object, ...]:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(thesis_orchestrator.scan_cli, "_run_rules", too_deep)
+
+    artifacts = thesis_orchestrator._run_scan(
+        scan_path,
+        tmp_path / "scan",
+        model_contract=REAL_CONTRACT_PATH,
+        max_bytes=2_000_000,
+        timeout=5.0,
+    )
+
+    report = json.loads(artifacts.report_path.read_text(encoding="utf-8"))
+    assert report["exit_code"] == 1
+    assert report["error_message"] == thesis_orchestrator.scan_cli.RULE_DEPTH_FAILURE
+    assert report["project_risk_report"] is None

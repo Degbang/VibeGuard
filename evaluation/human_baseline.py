@@ -595,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
         inter_rater = summarize_inter_rater_agreement(comparisons)
-    except (ValueError, OSError, KeyError) as exc:
+    except (ValueError, OSError, KeyError, RecursionError) as exc:
         print(f"Human-baseline comparison failed: {exc}", file=sys.stderr)
         return 1
 

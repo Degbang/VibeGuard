@@ -61,10 +61,18 @@ def named_children(node: Node) -> tuple[Node, ...]:
 
 
 def walk(node: Node) -> Iterator[Node]:
-    """Yield ``node`` and all descendants depth-first."""
-    yield node
-    for child in node.children:
-        yield from walk(child)
+    """Yield ``node`` and all descendants depth-first, in pre-order.
+
+    Iterative, not recursive: a long concatenation nests one level per
+    ``+``, and a recursive walk hit Python's recursion limit on a few
+    hundred terms (independent QA, 2026-10-28). The visiting order is the
+    same as the recursive version's.
+    """
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        stack.extend(reversed(current.children))
 
 
 def walk_with_ancestors(node: Node) -> Iterator[tuple[tuple[Node, ...], Node]]:
