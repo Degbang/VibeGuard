@@ -244,7 +244,7 @@ def test_detect_in_java_treats_numeric_and_boolean_values_as_safe(tmp_path: Path
 
     findings = detect_in_java(parse_file(java_file))
 
-    assert sorted(f.line for f in findings) == [8, 9]
+    assert sorted(f.line or 0 for f in findings) == [8, 9]
 
 
 def test_detect_in_java_treats_numeric_values_as_safe_on_tree_sitter_fallback(
