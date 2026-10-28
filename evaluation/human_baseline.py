@@ -49,8 +49,7 @@ from rich.table import Table
 
 import process_supervisor
 from vibeguard.layer1_static._parsing_guards import ParseStatus
-from vibeguard.layer1_static.pom_parser import resolve_inherited_versions
-from vibeguard.layer1_static.rules import cwe_20, cwe_284, cwe_287, cwe_798, cwe_1035
+from vibeguard.layer1_static.rules import cwe_20, cwe_89, cwe_284, cwe_287, cwe_798
 from vibeguard.layer1_static.rules._finding import Finding
 from vibeguard.layer1_static.rules._interface_annotations import (
     build_http_client_type_names,
@@ -347,6 +346,7 @@ def _run_all_rules(result: ScanResult) -> tuple[Finding, ...]:
             )
         )
         findings.extend(cwe_287.detect_in_java(java_file))
+        findings.extend(cwe_89.detect_in_java(java_file))
         findings.extend(
             cwe_20.detect_in_java(
                 java_file,
@@ -360,14 +360,6 @@ def _run_all_rules(result: ScanResult) -> tuple[Finding, ...]:
         if config_file.status != ParseStatus.OK:
             continue
         findings.extend(cwe_798.detect_in_config(config_file))
-    for pom_file in resolve_inherited_versions(result.pom_files):
-        if pom_file.status != ParseStatus.OK:
-            continue
-        findings.extend(cwe_1035.detect_in_pom(pom_file))
-    for gradle_file in result.gradle_files:
-        if gradle_file.status != ParseStatus.OK:
-            continue
-        findings.extend(cwe_1035.detect_in_gradle(gradle_file))
     deduplicated_findings = cwe_284.deduplicate_interface_implementation_findings(
         tuple(findings), ok_java_files
     )

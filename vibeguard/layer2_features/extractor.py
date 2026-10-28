@@ -20,17 +20,17 @@ _CWE_INDEX = {
     "CWE-284": 1,
     "CWE-287": 2,
     "CWE-798": 3,
-    "CWE-1035": 4,
+    # CWE-89 replaced CWE-1035 on 2026-10-28 and takes its index.
+    "CWE-89": 4,
 }
 _CWE_NAMES = {
     "CWE-20": "improper_input_validation",
     "CWE-284": "improper_access_control",
     "CWE-287": "improper_authentication",
     "CWE-798": "hardcoded_credentials",
-    "CWE-1035": "known_vulnerable_component",
+    "CWE-89": "sql_injection",
 }
 _CONFIG_EXTENSIONS = frozenset({"properties", "yml", "yaml"})
-_GRADLE_FILENAMES = frozenset({"build.gradle", "build.gradle.kts"})
 
 
 @dataclass(frozen=True)
@@ -51,8 +51,6 @@ class FindingFeature:
     has_redacted_value: bool
     is_java_source: bool
     is_config_source: bool
-    is_pom_file: bool
-    is_gradle_file: bool
     identifier_length: int
     message_length: int
 
@@ -105,8 +103,6 @@ def _feature_from_finding(finding: Finding) -> FindingFeature:
         has_redacted_value=redacted_value is not None,
         is_java_source=source_type == "java",
         is_config_source=source_type == "config",
-        is_pom_file=source_type == "pom",
-        is_gradle_file=source_type == "gradle",
         identifier_length=len(identifier),
         message_length=len(message),
     )
@@ -150,24 +146,12 @@ def _reject_invisible_text(value: str, field_name: str) -> None:
 
 
 def _source_extension(path: Path) -> str:
-    if path.name.lower() == "pom.xml":
-        return "pom.xml"
-    if path.name.lower() in _GRADLE_FILENAMES:
-        # The literal filename, not path.suffix: build.gradle.kts's suffix
-        # is only ".kts" (Path.suffix returns just the last dot-segment),
-        # which would collide with any other ".kts" file and lose the
-        # distinction from build.gradle - same convention as pom.xml above.
-        return path.name.lower()
     return path.suffix.lower().lstrip(".") or "unknown"
 
 
 def _source_type(source_extension: str) -> str:
     if source_extension == "java":
         return "java"
-    if source_extension == "pom.xml":
-        return "pom"
-    if source_extension in _GRADLE_FILENAMES:
-        return "gradle"
     if source_extension in _CONFIG_EXTENSIONS:
         return "config"
     raise ValueError(f"unsupported finding source extension: {source_extension}")

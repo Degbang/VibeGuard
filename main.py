@@ -1,9 +1,9 @@
 """VibeGuard CLI entry point.
 
 Orchestrates the full five-layer pipeline against a file or directory
-of Java microservice sources. The command parses .java files,
+of Java microservice sources. The command parses .java files and
 conventional application config files (``application*``,
-``bootstrap*``, ``microprofile-config*``), and ``pom.xml`` files,
+``bootstrap*``, ``microprofile-config*``),
 runs every implemented CWE rule against successfully parsed files,
 normalizes/deduplicates findings via Layer 2, assigns deterministic
 Layer 3 scores, predicts project-level risk through Layer 4, and
@@ -22,7 +22,6 @@ requirement does not allow.
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import os
 import sys
 from pathlib import Path
@@ -44,13 +43,7 @@ from vibeguard.layer1_static.config_parser import (
     is_conventional_config_path,
     parse_config_file,
 )
-from vibeguard.layer1_static.gradle_parser import ParsedGradleFile, parse_gradle_file
-from vibeguard.layer1_static.pom_parser import (
-    ParsedPomFile,
-    parse_pom_file,
-    resolve_inherited_versions,
-)
-from vibeguard.layer1_static.rules import cwe_20, cwe_284, cwe_287, cwe_798, cwe_1035
+from vibeguard.layer1_static.rules import cwe_20, cwe_89, cwe_284, cwe_287, cwe_798
 from vibeguard.layer1_static.rules._finding import Finding
 from vibeguard.layer1_static.rules._interface_annotations import (
     build_http_client_type_names,
@@ -65,8 +58,6 @@ from vibeguard.layer4_ml import load_trusted_model_contract
 from vibeguard.layer5_report import build_project_risk_report, render_console_report
 
 _JAVA_SUFFIX = ".java"
-_POM_FILENAME = "pom.xml"
-_GRADLE_FILENAMES = frozenset({"build.gradle", "build.gradle.kts"})
 _DEFAULT_MODEL_CONTRACT = (
     Path(__file__).resolve().parent / "data" / "labeled" / "layer4_random_forest_contract.json"
 )
@@ -97,20 +88,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{args.path} is not a file or directory", file=sys.stderr)
         return 1
 
-    if (
-        not result.java_files
-        and not result.config_files
-        and not result.pom_files
-        and not result.gradle_files
-    ):
-        print(
-            f"No .java/config/pom.xml/build.gradle files found under {args.path}",
-            file=sys.stderr,
-        )
+    if not result.java_files and not result.config_files:
+        print(f"No .java/config files found under {args.path}", file=sys.stderr)
         return 1
-
-    if result.pom_files:
-        result = dataclasses.replace(result, pom_files=resolve_inherited_versions(result.pom_files))
 
     findings = _run_rules(result)
     try:
@@ -129,10 +109,6 @@ def main(argv: list[str] | None = None) -> int:
         _print_java_report(result.java_files)
     if result.config_files:
         _print_config_report(result.config_files)
-    if result.pom_files:
-        _print_pom_report(result.pom_files)
-    if result.gradle_files:
-        _print_gradle_report(result.gradle_files)
     if result.rejected_paths:
         _print_rejected_report(result.rejected_paths)
     if scored_findings:
@@ -141,18 +117,7 @@ def main(argv: list[str] | None = None) -> int:
 
     java_ok = all(r.status == ParseStatus.OK for r in result.java_files)
     config_ok = all(r.status == ParseStatus.OK for r in result.config_files)
-    pom_ok = all(r.status == ParseStatus.OK for r in result.pom_files)
-    gradle_ok = all(r.status == ParseStatus.OK for r in result.gradle_files)
-    return (
-        0
-        if java_ok
-        and config_ok
-        and pom_ok
-        and gradle_ok
-        and not result.rejected_paths
-        and not scored_findings
-        else 1
-    )
+    return 0 if java_ok and config_ok and not result.rejected_paths and not scored_findings else 1
 
 
 def _run_rules(result: ScanResult) -> tuple[Finding, ...]:
@@ -177,6 +142,7 @@ def _run_rules(result: ScanResult) -> tuple[Finding, ...]:
             )
         )
         findings.extend(cwe_287.detect_in_java(java_file))
+        findings.extend(cwe_89.detect_in_java(java_file))
         findings.extend(
             cwe_20.detect_in_java(
                 java_file,
@@ -190,14 +156,6 @@ def _run_rules(result: ScanResult) -> tuple[Finding, ...]:
         if config_file.status != ParseStatus.OK:
             continue
         findings.extend(cwe_798.detect_in_config(config_file))
-    for pom_file in result.pom_files:
-        if pom_file.status != ParseStatus.OK:
-            continue
-        findings.extend(cwe_1035.detect_in_pom(pom_file))
-    for gradle_file in result.gradle_files:
-        if gradle_file.status != ParseStatus.OK:
-            continue
-        findings.extend(cwe_1035.detect_in_gradle(gradle_file))
     deduplicated_findings = cwe_284.deduplicate_interface_implementation_findings(
         tuple(findings), ok_java_files
     )
@@ -222,36 +180,12 @@ def _scan_single_file(resolved: Path, max_bytes: int, timeout_seconds: float) ->
     check doesn't apply here - this mirrors scan_directory's shape
     without its directory-walking machinery.
     """
-    if resolved.name.lower() == _POM_FILENAME:
-        pom_result = parse_pom_file(resolved, max_bytes=max_bytes, timeout_seconds=timeout_seconds)
-        return ScanResult(
-            root=resolved,
-            java_files=(),
-            config_files=(),
-            pom_files=(pom_result,),
-            gradle_files=(),
-            rejected_paths=(),
-        )
-    if resolved.name.lower() in _GRADLE_FILENAMES:
-        gradle_result = parse_gradle_file(
-            resolved, max_bytes=max_bytes, timeout_seconds=timeout_seconds
-        )
-        return ScanResult(
-            root=resolved,
-            java_files=(),
-            config_files=(),
-            pom_files=(),
-            gradle_files=(gradle_result,),
-            rejected_paths=(),
-        )
     if resolved.suffix.lower() == _JAVA_SUFFIX:
         java_result = parse_file(resolved, max_bytes=max_bytes, timeout_seconds=timeout_seconds)
         return ScanResult(
             root=resolved,
             java_files=(java_result,),
             config_files=(),
-            pom_files=(),
-            gradle_files=(),
             rejected_paths=(),
         )
     if resolved.suffix.lower() in CONFIG_FILE_SUFFIXES and is_conventional_config_path(resolved):
@@ -262,16 +196,12 @@ def _scan_single_file(resolved: Path, max_bytes: int, timeout_seconds: float) ->
             root=resolved,
             java_files=(),
             config_files=(config_result,),
-            pom_files=(),
-            gradle_files=(),
             rejected_paths=(),
         )
     return ScanResult(
         root=resolved,
         java_files=(),
         config_files=(),
-        pom_files=(),
-        gradle_files=(),
         rejected_paths=(),
     )
 
@@ -284,13 +214,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
             "VibeGuard Layer 1: parse Java source (AST), conventional "
             "application config files "
             "(application*/bootstrap*/microprofile-config* in "
-            ".properties/.yml/.yaml form), Maven pom.xml dependency "
-            "declarations, and (narrow heuristic - see gradle_parser.py) "
-            "Gradle build.gradle/build.gradle.kts dependency declarations, "
-            "then run every CWE rule implemented so far "
+            ".properties/.yml/.yaml form), then run every CWE rule "
             "(CWE-798 hardcoded credentials, CWE-284 improper access "
             "control, CWE-287 improper authentication, CWE-20 improper "
-            "input validation, CWE-1035 known-vulnerable components) "
+            "input validation, CWE-89 SQL injection) "
             "against them. Findings are normalized by Layer 2, scored "
             "by Layer 3's deterministic rule-based scorer, classified "
             "by Layer 4's local Random Forest, and explained by "
@@ -301,7 +228,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "path",
         type=Path,
         help=(
-            "A single .java/pom.xml/build.gradle(.kts)/conventional "
+            "A single .java or conventional "
             "application config file "
             "(application*/bootstrap*/microprofile-config*), or a "
             "directory to scan recursively for all of the above."
@@ -371,97 +298,6 @@ def _print_config_report(results: tuple[ParsedConfigFile, ...]) -> None:
     console.print(table)
     ok_count = sum(1 for result in results if result.status == ParseStatus.OK)
     console.print(f"{ok_count}/{len(results)} config files parsed OK")
-
-
-def _print_pom_report(results: tuple[ParsedPomFile, ...]) -> None:
-    """Render a Rich table summarizing each pom.xml's parse outcome.
-
-    Includes an "Unchecked" column: dependencies with no resolvable
-    version (e.g. inherited from a parent BOM VibeGuard cannot read) can
-    never be evaluated by CWE-1035, which would otherwise report "0
-    findings" indistinguishably from "0 vulnerable dependencies, all
-    checked" - a real gap found by scanning real Spring Boot/Quarkus
-    projects, where the large majority of dependencies omit an explicit
-    version by idiomatic convention. Surfacing the count keeps a clean
-    result honest rather than silently implying full coverage.
-    """
-    console = Console()
-    table = Table(title="VibeGuard Layer 1 - pom.xml Parse Report")
-    table.add_column("File")
-    table.add_column("Status")
-    table.add_column("Dependencies")
-    table.add_column("Unchecked (no resolvable version)")
-    table.add_column("Detail")
-
-    for result in results:
-        unresolved = sum(1 for dependency in result.dependencies if dependency.version is None)
-        table.add_row(
-            str(result.path),
-            result.status.value,
-            str(len(result.dependencies)),
-            str(unresolved) if result.dependencies else "-",
-            _summarize(result.error_message),
-        )
-
-    console.print(table)
-    ok_count = sum(1 for result in results if result.status == ParseStatus.OK)
-    console.print(f"{ok_count}/{len(results)} pom.xml files parsed OK")
-    total_dependencies = sum(len(result.dependencies) for result in results)
-    total_unresolved = sum(
-        1 for result in results for dependency in result.dependencies if dependency.version is None
-    )
-    if total_unresolved:
-        console.print(
-            f"{total_unresolved}/{total_dependencies} declared dependencies have no "
-            "resolvable version (e.g. inherited from a parent BOM) and could not be "
-            "checked against CWE-1035's known-vulnerability list."
-        )
-
-
-def _print_gradle_report(results: tuple[ParsedGradleFile, ...]) -> None:
-    """Render a Rich table summarizing each Gradle build file's parse outcome.
-
-    Same "Unchecked" column as ``_print_pom_report``, for the same
-    reason - but expect it to be non-zero far more often here: unlike
-    Maven's ``${property}`` substitution (resolved locally when
-    possible), ``gradle_parser.py`` never resolves a variable, version
-    catalog accessor, or string-interpolated version at all (see its
-    own docstring) - every dependency using one of those shapes is
-    "unresolved" by this heuristic's design, not just when a parent POM
-    happens to be unavailable.
-    """
-    console = Console()
-    table = Table(title="VibeGuard Layer 1 - Gradle Build File Parse Report")
-    table.add_column("File")
-    table.add_column("Status")
-    table.add_column("Dependencies")
-    table.add_column("Unchecked (no resolvable version)")
-    table.add_column("Detail")
-
-    for result in results:
-        unresolved = sum(1 for dependency in result.dependencies if dependency.version is None)
-        table.add_row(
-            str(result.path),
-            result.status.value,
-            str(len(result.dependencies)),
-            str(unresolved) if result.dependencies else "-",
-            _summarize(result.error_message),
-        )
-
-    console.print(table)
-    ok_count = sum(1 for result in results if result.status == ParseStatus.OK)
-    console.print(f"{ok_count}/{len(results)} Gradle build files parsed OK")
-    total_dependencies = sum(len(result.dependencies) for result in results)
-    total_unresolved = sum(
-        1 for result in results for dependency in result.dependencies if dependency.version is None
-    )
-    if total_unresolved:
-        console.print(
-            f"{total_unresolved}/{total_dependencies} declared Gradle dependencies have no "
-            "resolvable version (variable/version-catalog/platform-only references are "
-            "never resolved by this heuristic - see gradle_parser.py) and could not be "
-            "checked against CWE-1035's known-vulnerability list."
-        )
 
 
 def _print_rejected_report(rejected: tuple[RejectedPath, ...]) -> None:

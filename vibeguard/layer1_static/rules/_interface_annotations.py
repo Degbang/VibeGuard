@@ -54,8 +54,7 @@ interface that itself extends a further interface (e.g. a generated
 directly-implemented interface - found by direct reproduction to be a
 real, silent false negative otherwise, the worst-case failure direction
 this project treats CWE-284 as having. Bounded and cycle-safe (see
-``_resolve_transitive_interfaces``), the same shape as CWE-1035's
-parent-POM chain walk, for the same reason: this indexes untrusted,
+``_resolve_transitive_interfaces``), because this indexes untrusted,
 AI-generated source.
 
 Also builds the reverse of that relationship
@@ -264,9 +263,7 @@ def build_interface_method_index(parsed_files: Iterable[ParsedFile]) -> Interfac
         pre-this-feature behavior (annotation simply not found, same as
         before this module existed) rather than a non-deterministic
         wrong answer - the same "when genuinely unresolvable, admit it
-        rather than guess" principle already used elsewhere in this
-        codebase (e.g. CWE-1035 never flagging a dependency with an
-        unresolved version).
+        rather than guess" principle used throughout this codebase.
     """
     ambiguous_type_names, materialized = _collect_ambiguous_type_names(parsed_files)
     methods_by_type: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -557,9 +554,8 @@ def _resolve_transitive_interfaces(
     ancestor's own further ``implements``/``extends`` list (via
     ``hierarchy``, which also includes superclass edges - see
     ``build_interface_hierarchy_index``) up to
-    ``_MAX_INTERFACE_HIERARCHY_DEPTH`` hops - the same bounded,
-    cycle-safe shape as CWE-1035's parent-POM chain walk, for the same
-    reason: this indexes untrusted, AI-generated source, and a malformed
+    ``_MAX_INTERFACE_HIERARCHY_DEPTH`` hops - bounded and cycle-safe
+    because this indexes untrusted, AI-generated source, and a malformed
     or adversarial mutual-``extends`` cycle (not valid Java, but not
     assumed impossible either) must terminate rather than hang or recurse
     without bound. The name says "interfaces" for historical reasons

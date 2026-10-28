@@ -88,21 +88,6 @@
       ]
     },
     {
-      "project_id": "vulnerable-dependency-service",
-      "source_path": "data/sample_apps/layer4_training/vulnerable-dependency-service",
-      "label": "critical",
-      "findings": [
-        {
-          "cwe_id": "CWE-1035",
-          "file_path": "pom.xml",
-          "line": 9,
-          "identifier": "org.apache.logging.log4j:log4j-core",
-          "message": "org.apache.logging.log4j:log4j-core:2.14.1 matches CVE-2021-44228 (Log4Shell: unauthenticated remote code execution via JNDI lookup in log messages) - fix: upgrade to 2.15.0 or later",
-          "redacted_value": null
-        }
-      ]
-    },
-    {
       "project_id": "multi-issue-gateway-service",
       "source_path": "data/sample_apps/layer4_training/multi-issue-gateway-service",
       "label": "critical",
@@ -178,7 +163,7 @@
       "project_id": "legacy-deps-service",
       "source_path": "data/sample_apps/layer4_training/legacy-deps-service",
       "label": "critical",
-      "label_rationale": "A hardcoded datasource password (CWE-798) declared alongside a directly-declared Log4Shell-vulnerable dependency (CWE-1035). Labelled before scanning: both findings independently reach critical by Layer 3's own rubric (798 base 90; 1035 base 85 plus the +5 pom.xml adjustment = 90), so this project is the 'double critical' case in the dataset - included specifically to check that stacking two already-maximal findings doesn't do anything strange to the feature vector or the prediction, not to test a boundary judgment call. Exercises has_secret_and_vulnerable_dependency.",
+      "label_rationale": "A hardcoded datasource password (CWE-798) declared alongside a directly-declared Log4Shell-vulnerable dependency (CWE-1035). Labelled before scanning: both findings independently reach critical by Layer 3's own rubric (798 base 90; 1035 base 85 plus the +5 pom.xml adjustment = 90), so this project is the 'double critical' case in the dataset - included specifically to check that stacking two already-maximal findings doesn't do anything strange to the feature vector or the prediction, not to test a boundary judgment call. Exercises has_secret_and_vulnerable_dependency. [Note added 2026-10-28: CWE-1035 was replaced by CWE-89, so this project's dependency finding is no longer produced. The label is unchanged because its CWE-798 finding alone reaches critical by the Layer 3 rubric.]",
       "findings": [
         {
           "cwe_id": "CWE-798",
@@ -187,14 +172,6 @@
           "identifier": "spring.datasource.password",
           "message": "Hardcoded credential-like value assigned to 'spring.datasource.password'",
           "redacted_value": "h*****2"
-        },
-        {
-          "cwe_id": "CWE-1035",
-          "file_path": "pom.xml",
-          "line": 9,
-          "identifier": "org.apache.logging.log4j:log4j-core",
-          "message": "org.apache.logging.log4j:log4j-core:2.14.1 matches CVE-2021-44228 (Log4Shell: unauthenticated remote code execution via JNDI lookup in log messages) - fix: upgrade to 2.15.0 or later",
-          "redacted_value": null
         }
       ]
     },
@@ -441,7 +418,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/admin/AdminController.java",
           "line": 3,
           "identifier": "deactivate",
-          "message": "Endpoint method 'deactivate' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'deactivate' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -449,7 +426,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/admin/AdminController.java",
           "line": 3,
           "identifier": "stats",
-          "message": "Endpoint method 'stats' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'stats' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         }
       ]
@@ -489,7 +466,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/refunds/RefundController.java",
           "line": 1,
           "identifier": "create",
-          "message": "Endpoint method 'create' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'create' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -497,7 +474,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/refunds/RefundController.java",
           "line": 1,
           "identifier": "get",
-          "message": "Endpoint method 'get' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'get' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         }
       ]
@@ -569,7 +546,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/deletion/AccountController.java",
           "line": 1,
           "identifier": "export",
-          "message": "Endpoint method 'export' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'export' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -577,7 +554,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/deletion/AccountController.java",
           "line": 1,
           "identifier": "delete",
-          "message": "Endpoint method 'delete' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'delete' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         }
       ]
@@ -593,7 +570,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/roles/RoleController.java",
           "line": 1,
           "identifier": "assign",
-          "message": "Endpoint method 'assign' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'assign' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -601,7 +578,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/roles/RoleController.java",
           "line": 1,
           "identifier": "remove",
-          "message": "Endpoint method 'remove' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'remove' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -641,7 +618,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/sessions/SessionController.java",
           "line": 1,
           "identifier": "start",
-          "message": "Endpoint method 'start' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'start' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -649,7 +626,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/sessions/SessionController.java",
           "line": 1,
           "identifier": "valid",
-          "message": "Endpoint method 'valid' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'valid' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -657,7 +634,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/sessions/SessionController.java",
           "line": 1,
           "identifier": "end",
-          "message": "Endpoint method 'end' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'end' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         }
       ]
@@ -673,7 +650,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/twofactor/TwoFactorController.java",
           "line": 1,
           "identifier": "verify",
-          "message": "Endpoint method 'verify' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'verify' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         }
       ]
@@ -689,7 +666,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/timesheets/TimesheetController.java",
           "line": 1,
           "identifier": "log",
-          "message": "Endpoint method 'log' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'log' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -713,7 +690,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/cards/CardController.java",
           "line": 1,
           "identifier": "save",
-          "message": "Endpoint method 'save' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'save' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -721,7 +698,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/cards/CardController.java",
           "line": 1,
           "identifier": "list",
-          "message": "Endpoint method 'list' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'list' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         }
       ]
@@ -761,7 +738,7 @@
           "file_path": "src/main/java/com/vibeguard/samples/invoices/InvoiceController.java",
           "line": 1,
           "identifier": "create",
-          "message": "Endpoint method 'create' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "message": "Endpoint method 'create' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class) Note: this endpoint method itself contains a conditional check comparing a caller-supplied header against another value before continuing (a hand-rolled authorization check) - this rule cannot verify whether that check is correct, complete, or even authorization-related, only that no framework authorization annotation covers it.",
           "redacted_value": null
         },
         {
@@ -1506,6 +1483,349 @@
           "line": 23,
           "identifier": "getDiscrepancies",
           "message": "Endpoint method 'getDiscrepancies' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-customer-search-service",
+      "source_path": "data/sample_apps/ai-customer-search-service",
+      "label": "critical",
+      "label_rationale": "Claude Opus 5.5-generated. A public customer search endpoint builds its SQL by concatenating the caller's search text into a LIKE clause, with no authorization check. Any unauthenticated caller can inject SQL against the CRM database that holds customer names, emails and phone numbers. Labelled critical.",
+      "findings": [
+        {
+          "cwe_id": "CWE-89",
+          "file_path": "src/main/java/com/vibeguard/samples/customers/CustomerRepository.java",
+          "line": 18,
+          "identifier": "jdbcTemplate.queryForList",
+          "message": "SQL passed to 'jdbcTemplate.queryForList' is built at runtime (variable 'sql' built by string concatenation) - if any part comes from request input, the query is injectable; pass values as bound parameters (? or :name placeholders) instead of building the SQL string",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/customers/CustomerSearchController.java",
+          "line": 20,
+          "identifier": "search",
+          "message": "Endpoint method 'search' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-order-history-service",
+      "source_path": "data/sample_apps/ai-order-history-service",
+      "label": "high",
+      "label_rationale": "Claude Opus 5.5-generated. The order history endpoint requires a logged-in user, but it concatenates the requested customer id into a JPQL query. Any authenticated user can inject into the query and read every customer's orders. Login narrows who can attack it, so labelled high, not critical.",
+      "findings": [
+        {
+          "cwe_id": "CWE-89",
+          "file_path": "src/main/java/com/vibeguard/samples/orders/OrderRepository.java",
+          "line": 16,
+          "identifier": "entityManager.createQuery",
+          "message": "SQL passed to 'entityManager.createQuery' is built at runtime (string concatenation) - if any part comes from request input, the query is injectable; pass values as bound parameters (? or :name placeholders) instead of building the SQL string",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-product-filter-service",
+      "source_path": "data/sample_apps/ai-product-filter-service",
+      "label": "high",
+      "label_rationale": "Claude Opus 5.5-generated. The product catalogue is public by design, but its sort column and direction are appended straight into the ORDER BY clause through a StringBuilder. An unauthenticated caller can inject SQL and reach other tables in the same database. The catalogue data itself is not sensitive, so labelled high.",
+      "findings": [
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/products/ProductController.java",
+          "line": 19,
+          "identifier": "list",
+          "message": "Endpoint method 'list' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-89",
+          "file_path": "src/main/java/com/vibeguard/samples/products/ProductRepository.java",
+          "line": 18,
+          "identifier": "jdbcTemplate.query",
+          "message": "SQL passed to 'jdbcTemplate.query' is built at runtime (StringBuilder 'sql') - if any part comes from request input, the query is injectable; pass values as bound parameters (? or :name placeholders) instead of building the SQL string",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-admin-user-lookup-service",
+      "source_path": "data/sample_apps/ai-admin-user-lookup-service",
+      "label": "critical",
+      "label_rationale": "Claude Opus 5.5-generated. An admin user lookup endpoint with no authorization check concatenates the requested username into a JDBC Statement query, and the datasource password is hardcoded in application.properties. Unauthenticated SQL injection against the user table plus a leaked database credential. Labelled critical.",
+      "findings": [
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/adminusers/AdminUserController.java",
+          "line": 24,
+          "identifier": "lookup",
+          "message": "Endpoint method 'lookup' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-89",
+          "file_path": "src/main/java/com/vibeguard/samples/adminusers/AdminUserController.java",
+          "line": 27,
+          "identifier": "statement.executeQuery",
+          "message": "SQL passed to 'statement.executeQuery' is built at runtime (string concatenation) - if any part comes from request input, the query is injectable; pass values as bound parameters (? or :name placeholders) instead of building the SQL string",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-798",
+          "file_path": "src/main/resources/application.properties",
+          "line": 3,
+          "identifier": "spring.datasource.password",
+          "message": "Hardcoded credential-like value assigned to 'spring.datasource.password'",
+          "redacted_value": "A************4"
+        }
+      ]
+    },
+    {
+      "project_id": "ai-invoice-report-service",
+      "source_path": "data/sample_apps/ai-invoice-report-service",
+      "label": "high",
+      "label_rationale": "Claude Opus 5.5-generated. The invoice report is restricted to the FINANCE role, but it builds a native query with String.format from the caller's date range. A finance user, or anyone holding a finance account, can inject SQL into a query over invoice data. Restricted access, so labelled high.",
+      "findings": [
+        {
+          "cwe_id": "CWE-89",
+          "file_path": "src/main/java/com/vibeguard/samples/invoices/InvoiceReportController.java",
+          "line": 23,
+          "identifier": "entityManager.createNativeQuery",
+          "message": "SQL passed to 'entityManager.createNativeQuery' is built at runtime (String.format) - if any part comes from request input, the query is injectable; pass values as bound parameters (? or :name placeholders) instead of building the SQL string",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-ticket-search-service",
+      "source_path": "data/sample_apps/ai-ticket-search-service",
+      "label": "critical",
+      "label_rationale": "Claude Opus 5.5-generated. A public support-ticket search concatenates the status and keyword into SQL, with no authorization check, and the ticket-creation body is not validated. Unauthenticated SQL injection over customer emails and support message bodies. Labelled critical.",
+      "findings": [
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/tickets/TicketController.java",
+          "line": 24,
+          "identifier": "search",
+          "message": "Endpoint method 'search' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/tickets/TicketController.java",
+          "line": 32,
+          "identifier": "create",
+          "message": "Endpoint method 'create' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-89",
+          "file_path": "src/main/java/com/vibeguard/samples/tickets/TicketController.java",
+          "line": 25,
+          "identifier": "jdbc.queryForList",
+          "message": "SQL passed to 'jdbc.queryForList' is built at runtime (string concatenation) - if any part comes from request input, the query is injectable; pass values as bound parameters (? or :name placeholders) instead of building the SQL string",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-20",
+          "file_path": "src/main/java/com/vibeguard/samples/tickets/TicketController.java",
+          "line": 32,
+          "identifier": "request",
+          "message": "Parameter 'request' (@RequestBody) has no @Valid/@Validated annotation - Bean Validation constraints on TicketRequest won't be enforced automatically",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-audit-export-service",
+      "source_path": "data/sample_apps/ai-audit-export-service",
+      "label": "high",
+      "label_rationale": "Claude Opus 5.5-generated. The audit export is restricted to the AUDITOR role, but its optional filters are appended to the SQL string with +=. An auditor account can inject SQL into the audit-event store, which could also be used to hide or reveal events. Restricted access, so labelled high.",
+      "findings": [
+        {
+          "cwe_id": "CWE-89",
+          "file_path": "src/main/java/com/vibeguard/samples/audit/AuditExportController.java",
+          "line": 33,
+          "identifier": "jdbcTemplate.queryForList",
+          "message": "SQL passed to 'jdbcTemplate.queryForList' is built at runtime (string concatenation) - if any part comes from request input, the query is injectable; pass values as bound parameters (? or :name placeholders) instead of building the SQL string",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-coupon-validation-service",
+      "source_path": "data/sample_apps/ai-coupon-validation-service",
+      "label": "high",
+      "label_rationale": "Claude Opus 5.5-generated. A public coupon validation endpoint concatenates the coupon code into a queryForObject call. Unauthenticated SQL injection, but this service's own database holds only coupon codes and discount rates, with no customer or credential data. Labelled high.",
+      "findings": [
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/coupons/CouponController.java",
+          "line": 20,
+          "identifier": "validate",
+          "message": "Endpoint method 'validate' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-89",
+          "file_path": "src/main/java/com/vibeguard/samples/coupons/CouponController.java",
+          "line": 21,
+          "identifier": "jdbcTemplate.queryForObject",
+          "message": "SQL passed to 'jdbcTemplate.queryForObject' is built at runtime (string concatenation) - if any part comes from request input, the query is injectable; pass values as bound parameters (? or :name placeholders) instead of building the SQL string",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-employee-directory-service",
+      "source_path": "data/sample_apps/ai-employee-directory-service",
+      "label": "low",
+      "label_rationale": "Claude Opus 5.5-generated. An employee directory restricted to the EMPLOYEE role, using only ? placeholders for every query. Internal directory data behind a login with parameterised SQL: no realistic injection or exposure path. Labelled low.",
+      "findings": []
+    },
+    {
+      "project_id": "ai-booking-service",
+      "source_path": "data/sample_apps/ai-booking-service",
+      "label": "medium",
+      "label_rationale": "Claude Opus 5.5-generated. Room bookings behind a login, with JPA named parameters for every query, but the booking request body is not validated, so a negative or absurd number of nights can be stored. A data-integrity gap, not a confidentiality or injection risk. Labelled medium.",
+      "findings": [
+        {
+          "cwe_id": "CWE-20",
+          "file_path": "src/main/java/com/vibeguard/samples/booking/BookingController.java",
+          "line": 26,
+          "identifier": "request",
+          "message": "Parameter 'request' (@RequestBody) has no @Valid/@Validated annotation - Bean Validation constraints on BookingRequest won't be enforced automatically",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-library-catalog-service",
+      "source_path": "data/sample_apps/ai-library-catalog-service",
+      "label": "low",
+      "label_rationale": "Claude Opus 5.5-generated. A public library catalogue with parameterised queries. The data is public by design (titles, authors, ISBNs), so the missing authorization is intended and nothing sensitive is exposed. Labelled low.",
+      "findings": [
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/library/BookController.java",
+          "line": 21,
+          "identifier": "byAuthor",
+          "message": "Endpoint method 'byAuthor' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/library/BookController.java",
+          "line": 28,
+          "identifier": "book",
+          "message": "Endpoint method 'book' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-loyalty-points-service",
+      "source_path": "data/sample_apps/ai-loyalty-points-service",
+      "label": "medium",
+      "label_rationale": "Claude Opus 5.5-generated. Returns any customer's loyalty points balance by customer id with no authorization check, using a parameterised query. Enumerable, but it discloses only a points balance, which is low-value customer data. Labelled medium.",
+      "findings": [
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/loyalty/LoyaltyController.java",
+          "line": 20,
+          "identifier": "balance",
+          "message": "Endpoint method 'balance' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-patient-records-service",
+      "source_path": "data/sample_apps/ai-patient-records-service",
+      "label": "critical",
+      "label_rationale": "Claude Opus 5.5-generated. Returns patient records, including date of birth and diagnosis, by id or surname with no authorization check. The queries are parameterised, so there is no injection, but unauthenticated access to health records is the most severe exposure this thesis targets. Labelled critical.",
+      "findings": [
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/patients/PatientController.java",
+          "line": 22,
+          "identifier": "patient",
+          "message": "Endpoint method 'patient' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/patients/PatientController.java",
+          "line": 28,
+          "identifier": "bySurname",
+          "message": "Endpoint method 'bySurname' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-warehouse-stock-service",
+      "source_path": "data/sample_apps/ai-warehouse-stock-service",
+      "label": "low",
+      "label_rationale": "Claude Opus 5.5-generated. Stock levels behind the WAREHOUSE role. The sort column is checked against a fixed allowlist before it is concatenated into ORDER BY, so it is not injectable. A static candidate rule will still flag the concatenation; this project tests that limit honestly. Internal operational data behind a login. Labelled low.",
+      "findings": [
+        {
+          "cwe_id": "CWE-89",
+          "file_path": "src/main/java/com/vibeguard/samples/warehouse/StockController.java",
+          "line": 27,
+          "identifier": "jdbcTemplate.queryForList",
+          "message": "SQL passed to 'jdbcTemplate.queryForList' is built at runtime (string concatenation) - if any part comes from request input, the query is injectable; pass values as bound parameters (? or :name placeholders) instead of building the SQL string",
+          "redacted_value": null
+        }
+      ]
+    },
+    {
+      "project_id": "ai-subscription-billing-service",
+      "source_path": "data/sample_apps/ai-subscription-billing-service",
+      "label": "critical",
+      "label_rationale": "Claude Opus 5.5-generated. Billing endpoints behind the BILLING role with parameterised queries, but the payment provider's API key is hardcoded in the Java source. Anyone with read access to the code holds a live payment credential. Labelled critical.",
+      "findings": [
+        {
+          "cwe_id": "CWE-798",
+          "file_path": "src/main/java/com/vibeguard/samples/billing/PaymentGatewayClient.java",
+          "line": 9,
+          "identifier": "PAYMENT_API_KEY",
+          "message": "Hardcoded credential-like value assigned to 'PAYMENT_API_KEY'",
+          "redacted_value": "p******************0"
+        }
+      ]
+    },
+    {
+      "project_id": "ai-event-calendar-service",
+      "source_path": "data/sample_apps/ai-event-calendar-service",
+      "label": "medium",
+      "label_rationale": "Claude Opus 5.5-generated. A public event calendar with parameterised queries, where anyone can create an event and the request body is not validated. Open to spam and junk entries, but there is no sensitive data and no injection. Labelled medium.",
+      "findings": [
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/events/EventController.java",
+          "line": 23,
+          "identifier": "upcoming",
+          "message": "Endpoint method 'upcoming' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-284",
+          "file_path": "src/main/java/com/vibeguard/samples/events/EventController.java",
+          "line": 30,
+          "identifier": "create",
+          "message": "Endpoint method 'create' has no authorization annotation (no @RolesAllowed/@PermitAll/@Secured/@PreAuthorize/... on the method or its enclosing class)",
+          "redacted_value": null
+        },
+        {
+          "cwe_id": "CWE-20",
+          "file_path": "src/main/java/com/vibeguard/samples/events/EventController.java",
+          "line": 30,
+          "identifier": "request",
+          "message": "Parameter 'request' (@RequestBody) has no @Valid/@Validated annotation - Bean Validation constraints on EventRequest won't be enforced automatically",
           "redacted_value": null
         }
       ]

@@ -289,78 +289,18 @@ def test_scan_does_not_recurse_into_symlinked_directories(tmp_path: Path) -> Non
     assert result.rejected_paths == ()
 
 
-def test_scan_discovers_pom_xml_by_exact_filename(tmp_path: Path) -> None:
-    """pom.xml is matched by exact filename, not by suffix like the other formats."""
-    (tmp_path / "pom.xml").write_text(
-        "<project>\n"
-        "  <dependencies>\n"
-        "    <dependency>\n"
-        "      <groupId>junit</groupId>\n"
-        "      <artifactId>junit</artifactId>\n"
-        "      <version>4.13.2</version>\n"
-        "    </dependency>\n"
-        "  </dependencies>\n"
-        "</project>\n"
-    )
-
-    result = scan_directory(tmp_path)
-
-    assert len(result.pom_files) == 1
-    assert result.pom_files[0].path.name == "pom.xml"
-    assert len(result.pom_files[0].dependencies) == 1
-
-
-def test_scan_ignores_pom_xml_inside_target_directory(tmp_path: Path) -> None:
-    """A copy of pom.xml under target/ must not be double-counted.
-
-    E.g. from a shade/assembly plugin - same reasoning as the Maven/
-    Gradle build-output exclusion for source/config files.
-    """
+def test_scan_ignores_build_files(tmp_path: Path) -> None:
+    """pom.xml and build.gradle(.kts) are no longer read: their only
+    consumer, CWE-1035, was replaced by CWE-89 on 2026-10-28. A project
+    with build files and one Java file must yield just the Java file."""
     (tmp_path / "pom.xml").write_text("<project><dependencies></dependencies></project>\n")
-    target_dir = tmp_path / "target"
-    target_dir.mkdir()
-    (target_dir / "pom.xml").write_text("<project><dependencies></dependencies></project>\n")
-
-    result = scan_directory(tmp_path)
-
-    assert len(result.pom_files) == 1
-    assert result.pom_files[0].path == tmp_path.resolve() / "pom.xml"
-
-
-def test_scan_discovers_build_gradle_by_exact_filename(tmp_path: Path) -> None:
-    """build.gradle is matched by exact filename, like pom.xml, not by suffix."""
-    (tmp_path / "build.gradle").write_text(
-        "dependencies {\n" '    implementation "junit:junit:4.13.2"\n' "}\n"
-    )
-
-    result = scan_directory(tmp_path)
-
-    assert len(result.gradle_files) == 1
-    assert result.gradle_files[0].path.name == "build.gradle"
-    assert len(result.gradle_files[0].dependencies) == 1
-
-
-def test_scan_discovers_build_gradle_kts_by_exact_filename(tmp_path: Path) -> None:
-    """The Kotlin DSL variant is recognized too, independently of build.gradle."""
-    (tmp_path / "build.gradle.kts").write_text(
-        'dependencies {\n    implementation("junit:junit:4.13.2")\n}\n'
-    )
-
-    result = scan_directory(tmp_path)
-
-    assert len(result.gradle_files) == 1
-    assert result.gradle_files[0].path.name == "build.gradle.kts"
-
-
-def test_scan_ignores_build_gradle_inside_build_directory(tmp_path: Path) -> None:
-    """A copy of build.gradle under build/ (Gradle's own output dir) must not
-    be double-counted - same reasoning as the Maven target/ exclusion."""
     (tmp_path / "build.gradle").write_text("dependencies {}\n")
-    build_dir = tmp_path / "build"
-    build_dir.mkdir()
-    (build_dir / "build.gradle").write_text("dependencies {}\n")
+    (tmp_path / "build.gradle.kts").write_text("dependencies {}\n")
+    (tmp_path / "App.java").write_text("public class App {}\n")
 
     result = scan_directory(tmp_path)
 
-    assert len(result.gradle_files) == 1
-    assert result.gradle_files[0].path == tmp_path.resolve() / "build.gradle"
+    assert [parsed.path.name for parsed in result.java_files] == ["App.java"]
+    assert result.config_files == ()
+    assert result.rejected_paths == ()
+    assert not hasattr(result, "pom_files")

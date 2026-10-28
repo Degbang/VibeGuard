@@ -22,8 +22,8 @@ SMALL_PROJECT = REPO_ROOT / "data" / "sample_apps" / "layer4_training" / "clean-
 def test_labelled_dataset_project_paths_resolves_every_dataset_project() -> None:
     paths = scan_timing.labelled_dataset_project_paths(REAL_PROJECTS_JSON)
 
-    assert len(paths) == 64
-    assert len(set(paths)) == 64
+    assert len(paths) == 79
+    assert len(set(paths)) == 79
     for path in paths:
         assert path.is_dir()
         assert path.is_relative_to(REPO_ROOT)

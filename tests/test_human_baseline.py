@@ -249,41 +249,6 @@ def test_run_all_rules_skips_a_config_file_that_failed_to_parse(tmp_path: Path) 
     assert isinstance(findings, tuple)
 
 
-def test_run_all_rules_skips_a_pom_file_that_failed_to_parse(tmp_path: Path) -> None:
-    (tmp_path / "Clean.java").write_text("public class Clean {}\n")
-    (tmp_path / "pom.xml").write_text("<project><not-closed>\n")
-
-    result = human_baseline.scan_directory(tmp_path)
-    findings = human_baseline._run_all_rules(result)
-
-    assert isinstance(findings, tuple)
-
-
-def test_run_all_rules_skips_a_gradle_file_that_failed_to_parse(tmp_path: Path) -> None:
-    (tmp_path / "Clean.java").write_text("public class Clean {}\n")
-    (tmp_path / "build.gradle").write_text("")
-
-    result = human_baseline.scan_directory(tmp_path)
-    findings = human_baseline._run_all_rules(result)
-
-    assert isinstance(findings, tuple)
-
-
-def test_run_all_rules_finds_a_vulnerable_gradle_dependency(tmp_path: Path) -> None:
-    """The gradle success path (not just the skip-on-failure branch
-    above) - a real CWE-1035 finding from a parsed build.gradle."""
-    (tmp_path / "build.gradle").write_text(
-        "dependencies {\n"
-        '    implementation "com.fasterxml.jackson.core:jackson-databind:2.9.8"\n'
-        "}\n"
-    )
-
-    result = human_baseline.scan_directory(tmp_path)
-    findings = human_baseline._run_all_rules(result)
-
-    assert any(f.cwe_id == "CWE-1035" for f in findings)
-
-
 def test_load_survey_responses_skips_a_blank_trailing_row(tmp_path: Path) -> None:
     csv_path = tmp_path / "survey.csv"
     header = "Your name or initials," + ",".join(f"Case {i}" for i in range(1, 21))
@@ -464,3 +429,19 @@ def test_load_survey_responses_rejects_an_invalid_rating(tmp_path: Path, rating:
 
     with pytest.raises(ValueError, match="invalid rating .* for case_01"):
         human_baseline.load_survey_responses(csv_path)
+
+
+def test_run_all_rules_finds_a_sql_injection(tmp_path: Path) -> None:
+    """The rule runner this module mirrors from main.py must include CWE-89."""
+    (tmp_path / "Repo.java").write_text(
+        "public class Repo {\n"
+        "    public Object byName(String name) {\n"
+        "        return jdbcTemplate.queryForList(\n"
+        '            "SELECT * FROM t WHERE name = \'" + name + "\'");\n'
+        "    }\n"
+        "}\n"
+    )
+
+    findings = human_baseline._run_all_rules(human_baseline.scan_directory(tmp_path))
+
+    assert [f.cwe_id for f in findings] == ["CWE-89"]

@@ -22,10 +22,9 @@ FEATURE_DESCRIPTIONS: dict[str, str] = {
     "cwe_284_count": "the number of improper access control (CWE-284) issues found",
     "cwe_287_count": "the number of improper authentication (CWE-287) issues found",
     "cwe_798_count": "the number of hardcoded credential (CWE-798) issues found",
-    "cwe_1035_count": "the number of known-vulnerable dependency (CWE-1035) issues found",
+    "cwe_89_count": "the number of SQL injection (CWE-89) issues found",
     "java_source_count": "the number of issues found directly in Java source code",
     "config_source_count": "the number of issues found in configuration files",
-    "pom_source_count": "the number of issues found in the Maven pom.xml dependency file",
     "missing_line_count": "the number of issues that could not be pinned to an exact source line",
     "has_access_control_and_input_validation": (
         "the project having both an access-control issue and an input-validation issue"
@@ -36,8 +35,8 @@ FEATURE_DESCRIPTIONS: dict[str, str] = {
     "has_secret_and_authentication": (
         "the project having both a hardcoded secret and an authentication issue"
     ),
-    "has_secret_and_vulnerable_dependency": (
-        "the project having both a hardcoded secret and a known-vulnerable dependency"
+    "has_access_control_and_sql_injection": (
+        "the project having both an access-control issue and a SQL injection issue"
     ),
     "same_file_access_control_and_input_validation": (
         "an access-control issue and an input-validation issue occurring in the same file"

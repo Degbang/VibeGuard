@@ -31,7 +31,7 @@ def _scored(
             Finding(
                 cwe_id=cwe_id,
                 file_path=tmp_path / filename,
-                line=None if filename == "pom.xml" else 1,
+                line=1,
                 identifier=identifier,
                 message="candidate finding",
                 redacted_value="h*****2" if cwe_id == "CWE-798" else None,
@@ -73,7 +73,7 @@ def test_build_remediation_advice_orders_by_highest_layer3_score(tmp_path: Path)
         _scored(tmp_path, cwe_id, filename)
         for cwe_id, filename in (
             ("CWE-20", "A.java"),
-            ("CWE-1035", "pom.xml"),
+            ("CWE-89", "E.java"),
             ("CWE-284", "B.java"),
             ("CWE-798", "C.java"),
             ("CWE-287", "D.java"),

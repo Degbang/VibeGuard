@@ -33,7 +33,7 @@ def test_main_returns_nonzero_when_nothing_found(
     exit_code = main.main([str(tmp_path)])
 
     assert exit_code == 1
-    assert "No .java/config/pom.xml/build.gradle files found" in capsys.readouterr().err
+    assert "No .java/config files found" in capsys.readouterr().err
 
 
 def test_main_returns_zero_for_config_only_file_with_no_findings(tmp_path: Path) -> None:
@@ -120,94 +120,6 @@ def test_main_skips_a_config_file_that_failed_to_parse_during_rule_running(
     assert exit_code == 1
 
 
-def test_main_skips_a_pom_file_that_failed_to_parse_during_rule_running(
-    tmp_path: Path,
-) -> None:
-    (tmp_path / "Clean.java").write_text("public class Clean {}\n")
-    (tmp_path / "pom.xml").write_text("<project><not-closed>\n")
-
-    exit_code = main.main([str(tmp_path)])
-
-    assert exit_code == 1
-
-
-def test_main_skips_a_gradle_file_that_failed_to_parse_during_rule_running(
-    tmp_path: Path,
-) -> None:
-    """An empty build.gradle (EMPTY_FILE, not OK) alongside a valid Java
-    file must not crash ``_run_rules`` either."""
-    (tmp_path / "Clean.java").write_text("public class Clean {}\n")
-    (tmp_path / "build.gradle").write_text("")
-
-    exit_code = main.main([str(tmp_path)])
-
-    assert exit_code == 1
-
-
-def test_main_scans_a_single_pom_xml_file_directly(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A pom.xml named directly on the command line, not discovered by
-    walking a directory - the single-file dispatch path requires the
-    exact literal filename "pom.xml", so vulnerable-pom.xml itself
-    can't be reused by path alone. Copying its content also exercises
-    the "unresolved dependency" disclosure in the same run (it has one
-    unresolvable property reference)."""
-    pom_file = tmp_path / "pom.xml"
-    pom_file.write_text(
-        (FIXTURES_DIR / "vulnerable-pom.xml").read_text(encoding="utf-8"), encoding="utf-8"
-    )
-
-    exit_code = main.main([str(pom_file)])
-
-    assert exit_code == 1
-    output = capsys.readouterr().out
-    assert "CWE-1035" in output
-    assert "could not be checked against CWE-1035" in output
-
-
-def test_main_scans_a_single_build_gradle_file_directly(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    gradle_file = tmp_path / "build.gradle"
-    gradle_file.write_text(
-        "dependencies {\n"
-        '    implementation "com.fasterxml.jackson.core:jackson-databind:2.9.8"\n'
-        "}\n"
-    )
-
-    exit_code = main.main([str(gradle_file)])
-
-    assert exit_code == 1
-    # Not asserting on the dependency coordinate text itself: Rich wraps
-    # a long identifier cell across lines under capsys's narrow default
-    # test-capture width, which would otherwise split this exact
-    # substring - CWE-1035 alone is enough to confirm the single-file
-    # Gradle dispatch path produced a real finding.
-    assert "CWE-1035" in capsys.readouterr().out
-
-
-def test_main_discloses_unresolved_gradle_dependency_versions(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A variable-interpolated version (gradle_parser.py never resolves
-    one) must surface the same "could not be checked" disclosure
-    _print_pom_report already has, scoped to the Gradle report."""
-    gradle_file = tmp_path / "build.gradle"
-    gradle_file.write_text(
-        "dependencies {\n"
-        '    implementation "com.fasterxml.jackson.core:jackson-databind:2.9.8"\n'
-        '    api "org.apache.logging.log4j:log4j-core:$log4jVersion"\n'
-        "}\n"
-    )
-
-    exit_code = main.main([str(gradle_file)])
-
-    assert exit_code == 1
-    output = capsys.readouterr().out
-    assert "could not be checked against CWE-1035" in output
-
-
 def test_main_returns_nonzero_when_a_rejected_path_sits_alongside_a_valid_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -276,7 +188,7 @@ def test_main_returns_nonzero_when_explicit_non_config_yaml_file_is_not_scanned(
     exit_code = main.main([str(openapi_file)])
 
     assert exit_code == 1
-    assert "No .java/config/pom.xml/build.gradle files found" in capsys.readouterr().err
+    assert "No .java/config files found" in capsys.readouterr().err
 
 
 def test_main_returns_nonzero_when_model_contract_dataset_is_missing(
@@ -356,3 +268,26 @@ def test_real_script_invocation_is_supervised_and_transparent_on_success() -> No
     )
 
     assert completed.returncode == 0
+
+
+def test_main_reports_a_sql_injection_finding_end_to_end(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    exit_code = main.main([str(FIXTURES_DIR / "SqlInjectionRepository.java")])
+
+    assert exit_code == 1
+    output = capsys.readouterr().out
+    assert "CWE-89" in output
+    # Rich wraps the advice cell, so check a single word from it.
+    assert "parameterised" in output
+
+
+def test_main_treats_a_build_file_only_project_as_nothing_found(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "pom.xml").write_text("<project></project>\n")
+
+    exit_code = main.main([str(tmp_path)])
+
+    assert exit_code == 1
+    assert "No .java/config files found" in capsys.readouterr().err

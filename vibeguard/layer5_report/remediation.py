@@ -2,9 +2,9 @@
 
 The approved proposal promised developer-facing remediation guidance in
 the final report. This module provides it as a fixed lookup, one reviewed
-piece of advice per target CWE category. Nothing is generated per
-finding, so the same kind of weakness always gets the same advice, and
-every line can be checked by a reader.
+piece of advice per target CWE category (CWE-798, CWE-284, CWE-287, CWE-20
+and CWE-89). Nothing is generated per finding, so the same kind of weakness
+always gets the same advice, and every line can be checked by a reader.
 
 Categories are ordered by the highest Layer 3 score among their findings.
 The "what to fix first" order therefore comes from the same deterministic
@@ -43,9 +43,11 @@ _ADVICE_BY_CWE: dict[str, str] = {
         "constraints run, and give the body's fields constraints such as @NotBlank, "
         "@Email or @Positive."
     ),
-    "CWE-1035": (
-        "Upgrade each listed dependency to at least the fixed version named in its "
-        "finding, then rebuild and scan again."
+    "CWE-89": (
+        "Never build SQL text from values: use parameterised queries, with ? or :name "
+        "placeholders and the values passed separately (PreparedStatement, JdbcTemplate "
+        "arguments, setParameter). A column or sort order that has to vary must come "
+        "from a fixed allowlist, never straight from the request."
     ),
 }
 

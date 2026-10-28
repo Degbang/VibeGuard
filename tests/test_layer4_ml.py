@@ -76,7 +76,9 @@ def test_build_project_features_counts_cwes_sources_and_combinations(
         _scored_finding(tmp_path, "CWE-798", same_file, identifier="password"),
         _scored_finding(tmp_path, "CWE-284", same_file, identifier="login"),
         _scored_finding(tmp_path, "CWE-20", "OtherController.java", identifier="body"),
-        _scored_finding(tmp_path, "CWE-1035", "pom.xml", line=None, identifier="log4j-core"),
+        _scored_finding(
+            tmp_path, "CWE-89", "UserRepository.java", line=None, identifier="em.createQuery"
+        ),
     )
 
     features = build_project_features(findings)
@@ -84,11 +86,14 @@ def test_build_project_features_counts_cwes_sources_and_combinations(
     assert _value(features.names, features.values, "finding_count") == 4.0
     assert _value(features.names, features.values, "cwe_798_count") == 1.0
     assert _value(features.names, features.values, "cwe_284_count") == 1.0
-    assert _value(features.names, features.values, "pom_source_count") == 1.0
+    assert _value(features.names, features.values, "cwe_89_count") == 1.0
+    assert _value(features.names, features.values, "java_source_count") == 4.0
     assert _value(features.names, features.values, "missing_line_count") == 1.0
     assert _value(features.names, features.values, "has_secret_and_access_control") == 1.0
     assert _value(features.names, features.values, "same_file_secret_and_access_control") == 1.0
-    assert _value(features.names, features.values, "has_secret_and_vulnerable_dependency") == 1.0
+    assert _value(features.names, features.values, "has_access_control_and_sql_injection") == 1.0
+    assert "cwe_1035_count" not in features.names
+    assert "pom_source_count" not in features.names
 
 
 def test_train_project_risk_model_rejects_empty_training_set() -> None:
@@ -112,7 +117,7 @@ def test_train_and_predict_project_risk_from_seen_patterns(tmp_path: Path) -> No
     critical_project = (
         _scored_finding(tmp_path, "CWE-798", "Controller.java", identifier="password"),
         _scored_finding(tmp_path, "CWE-284", "Controller.java", identifier="login"),
-        _scored_finding(tmp_path, "CWE-1035", "pom.xml", identifier="log4j-core"),
+        _scored_finding(tmp_path, "CWE-89", "UserRepository.java", identifier="em.createQuery"),
     )
     examples = (
         TrainingExample(low_project, MLRiskLabel.LOW),
@@ -578,31 +583,40 @@ def test_real_layer4_dataset_loads_and_leave_one_out_evaluates() -> None:
     # misses shared no business-domain keyword at all but did share an
     # unauthenticated state-changing/bulk-impact action - "high" recall
     # rises to 7/13, with zero per-class recall regression (see
-    # IMPLEMENTATION_LOG.md). 64 projects total (8 -> 15 -> 22 -> 32 ->
-    # 42 -> 50 -> 64); leave-one-out accuracy is 0.484375 (31/64),
-    # macro-F1 0.5232.
+    # IMPLEMENTATION_LOG.md). 64 projects at v1.0 (8 -> 15 -> 22 -> 32 ->
+    # 42 -> 50 -> 64), leave-one-out 31/64. On 2026-10-28 CWE-1035 was
+    # replaced by CWE-89: vulnerable-dependency-service (CWE-1035 only)
+    # left the dataset and a pre-registered 16-project CWE-89 batch was
+    # added, giving 79 projects; leave-one-out accuracy is 37/79
+    # (0.4684), macro-F1 0.4875. "High" recall is 9/18.
     examples = load_training_examples(REAL_DATASET_PATH)
     result = leave_one_out_evaluate_project_risk_model(examples, random_state=42)
 
-    assert len(examples) == 64
-    assert len(result.predictions) == 64
-    assert result.accuracy == pytest.approx(31 / 64)
+    assert len(examples) == 79
+    assert len(result.predictions) == 79
+    assert result.accuracy == pytest.approx(37 / 79)
+    assert result.macro_f1 == pytest.approx(0.4875, abs=1e-4)
     assert [(cell.actual, cell.predicted, cell.count) for cell in result.confusion] == [
-        (MLRiskLabel.LOW, MLRiskLabel.LOW, 9),
+        (MLRiskLabel.LOW, MLRiskLabel.LOW, 10),
         (MLRiskLabel.LOW, MLRiskLabel.MEDIUM, 5),
-        (MLRiskLabel.MEDIUM, MLRiskLabel.LOW, 8),
-        (MLRiskLabel.MEDIUM, MLRiskLabel.MEDIUM, 8),
+        (MLRiskLabel.LOW, MLRiskLabel.HIGH, 2),
+        (MLRiskLabel.MEDIUM, MLRiskLabel.LOW, 9),
+        (MLRiskLabel.MEDIUM, MLRiskLabel.MEDIUM, 10),
         (MLRiskLabel.MEDIUM, MLRiskLabel.HIGH, 9),
+        (MLRiskLabel.HIGH, MLRiskLabel.LOW, 1),
         (MLRiskLabel.HIGH, MLRiskLabel.MEDIUM, 6),
-        (MLRiskLabel.HIGH, MLRiskLabel.HIGH, 7),
-        (MLRiskLabel.CRITICAL, MLRiskLabel.HIGH, 5),
-        (MLRiskLabel.CRITICAL, MLRiskLabel.CRITICAL, 7),
+        (MLRiskLabel.HIGH, MLRiskLabel.HIGH, 9),
+        (MLRiskLabel.HIGH, MLRiskLabel.CRITICAL, 2),
+        (MLRiskLabel.CRITICAL, MLRiskLabel.LOW, 1),
+        (MLRiskLabel.CRITICAL, MLRiskLabel.HIGH, 7),
+        (MLRiskLabel.CRITICAL, MLRiskLabel.CRITICAL, 8),
     ]
 
 
 def test_real_layer4_dataset_leave_one_out_beats_baseline_overall_but_not_on_every_batch() -> None:
-    """Layer 4's leave-one-out result (0.484375, 31/64) beats the fixed
-    max-severity baseline (0.359375, 23/64) in aggregate - the gap
+    """Layer 4's leave-one-out result (37/79) beats the fixed max-severity
+    baseline (28/79) in aggregate on the 2026-10-28 dataset, as it did at
+    v1.0 (31/64 vs. 23/64) - the gap
     widened again (from 30/64) after a second keyword-widening pass
     (2026-10-21, action-verb keywords) closed a real, non-circular "high"
     recall miss on top of the 2026-10-11 business-domain-keyword fix -
@@ -612,25 +626,29 @@ def test_real_layer4_dataset_leave_one_out_beats_baseline_overall_but_not_on_eve
     *other* current example each fold, so any batch's own per-batch
     count can shift when the feature vector changes, even though those
     projects' own features never changed:
-    - Original 22 (synthetic + first AI batch): baseline 15/22, LOO
-      14/22 - unchanged throughout.
-    - Batch 2 (10 projects, indices 22-31): baseline 0/10, LOO 3/10.
-    - Batch 3 (10 projects, indices 32-41): baseline 1/10, LOO 4/10.
-    - Batch 4 (8 projects, indices 42-49): baseline 4/8, LOO 5/8 - the
+    - Original 21 (synthetic + first AI batch; 22 before 2026-10-28, when
+      vulnerable-dependency-service left with CWE-1035): baseline 14/21,
+      LOO 13/21 - the one removed project was correct under both.
+    - Batch 2 (10 projects, indices 21-30): baseline 0/10, LOO 3/10.
+    - Batch 3 (10 projects, indices 31-40): baseline 1/10, LOO 4/10.
+    - Batch 4 (8 projects, indices 41-48): baseline 4/8, LOO 5/8 - the
       baseline no longer beats leave-one-out here, unlike on the
       50-project/old-keyword dataset (2/8) - see IMPLEMENTATION_LOG.md
       2026-09-04 for that original finding.
-    - Batch 5 (14 projects, indices 50-63, added 2026-10-11): baseline
+    - Batch 5 (14 projects, indices 49-62, added 2026-10-11): baseline
       3/14, LOO 5/14 - the same four colliding clusters Case 17 traced,
       now with a real leave-one-out edge over the baseline, where there
       was none before the first keyword fix.
+    - Batch 6 (16 projects, indices 63-78, the pre-registered CWE-89 batch
+      added 2026-10-28): baseline 6/16, LOO 7/16. Batches 2-5 are
+      unchanged by the CWE swap, which none of their projects touches.
     """
     examples = load_training_examples(REAL_DATASET_PATH)
     loo_result = leave_one_out_evaluate_project_risk_model(examples, random_state=42)
     baseline_result = evaluate_baseline_severity_model(examples)
 
-    assert loo_result.accuracy == pytest.approx(31 / 64)
-    assert baseline_result.accuracy == pytest.approx(23 / 64)
+    assert loo_result.accuracy == pytest.approx(37 / 79)
+    assert baseline_result.accuracy == pytest.approx(28 / 79)
     assert loo_result.accuracy > baseline_result.accuracy
 
     def _correct(result: EvaluationResult, start: int, stop: int) -> int:
@@ -640,16 +658,18 @@ def test_real_layer4_dataset_leave_one_out_beats_baseline_overall_but_not_on_eve
             if prediction.actual is prediction.predicted
         )
 
-    assert _correct(baseline_result, 0, 22) == 15
-    assert _correct(loo_result, 0, 22) == 14
-    assert _correct(baseline_result, 22, 32) == 0
-    assert _correct(loo_result, 22, 32) == 3
-    assert _correct(baseline_result, 32, 42) == 1
-    assert _correct(loo_result, 32, 42) == 4
-    assert _correct(baseline_result, 42, 50) == 4
-    assert _correct(loo_result, 42, 50) == 5
-    assert _correct(baseline_result, 50, 64) == 3
-    assert _correct(loo_result, 50, 64) == 5
+    assert _correct(baseline_result, 0, 21) == 14
+    assert _correct(loo_result, 0, 21) == 13
+    assert _correct(baseline_result, 21, 31) == 0
+    assert _correct(loo_result, 21, 31) == 3
+    assert _correct(baseline_result, 31, 41) == 1
+    assert _correct(loo_result, 31, 41) == 4
+    assert _correct(baseline_result, 41, 49) == 4
+    assert _correct(loo_result, 41, 49) == 5
+    assert _correct(baseline_result, 49, 63) == 3
+    assert _correct(loo_result, 49, 63) == 5
+    assert _correct(baseline_result, 63, 79) == 6
+    assert _correct(loo_result, 63, 79) == 7
 
 
 def test_has_sensitive_domain_signal_distinguishes_payments_from_catalog(tmp_path: Path) -> None:
@@ -708,7 +728,7 @@ def test_real_layer4_dataset_baseline_predictions_smoke() -> None:
     loo_result = leave_one_out_evaluate_project_risk_model(examples, random_state=42)
     baseline_result = evaluate_baseline_severity_model(examples)
 
-    assert len(loo_result.predictions) == len(baseline_result.predictions) == 64
+    assert len(loo_result.predictions) == len(baseline_result.predictions) == 79
     for loo_prediction, baseline_prediction in zip(
         loo_result.predictions, baseline_result.predictions, strict=True
     ):

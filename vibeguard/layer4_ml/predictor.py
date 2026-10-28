@@ -15,8 +15,10 @@ from typing import Any
 
 from vibeguard.layer3_scoring import RiskSeverity, ScoredFinding
 
-_CWE_IDS = ("CWE-20", "CWE-284", "CWE-287", "CWE-798", "CWE-1035")
-_SOURCE_TYPES = ("java", "config", "pom")
+# CWE-89 replaced CWE-1035 on 2026-10-28; build files are no longer scanned,
+# so the "pom" source count went with it (IMPLEMENTATION_LOG.md).
+_CWE_IDS = ("CWE-20", "CWE-284", "CWE-287", "CWE-798", "CWE-89")
+_SOURCE_TYPES = ("java", "config")
 
 # Coarse, name-based signal that a finding sits in a business-sensitive
 # domain (payments, account/identity, admin) rather than general-purpose
@@ -203,7 +205,7 @@ def build_project_features(findings: Iterable[ScoredFinding]) -> ProjectFeatures
         _has_cwe_pair(items, "CWE-284", "CWE-20"),
         _has_cwe_pair(items, "CWE-798", "CWE-284"),
         _has_cwe_pair(items, "CWE-798", "CWE-287"),
-        _has_cwe_pair(items, "CWE-798", "CWE-1035"),
+        _has_cwe_pair(items, "CWE-284", "CWE-89"),
         _has_same_file_pair(items, "CWE-284", "CWE-20"),
         _has_same_file_pair(items, "CWE-798", "CWE-284"),
         _has_sensitive_domain_signal(items),
@@ -226,7 +228,7 @@ def _feature_names() -> tuple[str, ...]:
         "has_access_control_and_input_validation",
         "has_secret_and_access_control",
         "has_secret_and_authentication",
-        "has_secret_and_vulnerable_dependency",
+        "has_access_control_and_sql_injection",
         "same_file_access_control_and_input_validation",
         "same_file_secret_and_access_control",
         "has_sensitive_domain_signal",

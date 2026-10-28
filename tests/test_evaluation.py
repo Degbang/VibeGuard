@@ -31,30 +31,34 @@ def test_build_evaluation_report_uses_real_contract_and_dataset() -> None:
     # with the new data gets "high" recall to 6/13 - better than the
     # keyword fix alone on the original 50 projects (4/10). A second
     # keyword-widening pass (2026-10-21, action-verb keywords) gets
-    # "high" recall to 7/13 with zero per-class recall regression. 64
-    # projects total; leave-one-out accuracy is 0.484375 and macro-F1
-    # 0.5232. Leave-one-out still exceeds the fixed baseline in aggregate
-    # (0.484375 vs 0.359375) - see tests/test_layer4_ml.py for the full
-    # confusion-matrix evidence.
+    # "high" recall to 7/13 with zero per-class recall regression (64
+    # projects at v1.0: leave-one-out 31/64 vs. baseline 23/64). On
+    # 2026-10-28 CWE-89 replaced CWE-1035: one CWE-1035-only project left
+    # and a pre-registered 16-project CWE-89 batch was added, giving 79
+    # projects. Leave-one-out is 37/79 (macro-F1 0.4875) against the
+    # baseline's 28/79 - see tests/test_layer4_ml.py for the full
+    # confusion-matrix and per-batch evidence.
     assert report.contract_path == REAL_CONTRACT_PATH.resolve()
     assert report.dataset_path.name == "layer4_projects.json"
-    assert report.example_count == 64
-    assert report.in_sample.accuracy == pytest.approx(42 / 64)
-    assert report.in_sample.macro_f1 == pytest.approx(0.67609464838567)
-    assert report.leave_one_out.accuracy == pytest.approx(31 / 64)
-    assert report.baseline.accuracy == pytest.approx(23 / 64)
+    assert report.example_count == 79
+    assert report.in_sample.accuracy == pytest.approx(54 / 79)
+    assert report.in_sample.macro_f1 == pytest.approx(0.6926742919389978)
+    assert report.leave_one_out.accuracy == pytest.approx(37 / 79)
+    assert report.baseline.accuracy == pytest.approx(28 / 79)
     assert report.leave_one_out.accuracy > report.baseline.accuracy
     assert len(report.leave_one_out.predictions) == report.example_count
     assert len(report.baseline.predictions) == report.example_count
     # Exact two-sided McNemar on the paired predictions (thesis Section 1.5,
-    # IMPLEMENTATION_LOG 2026-10-26): 13 vs. 5 discordant projects gives
-    # p = 2 * sum(C(18, k) for k <= 5) / 2**18 = 25232 / 262144, so H0 is
-    # not rejected at 0.05 despite the accuracy gap above.
-    assert report.mcnemar.both_correct == 18
-    assert report.mcnemar.model_only_correct == 13
-    assert report.mcnemar.baseline_only_correct == 5
-    assert report.mcnemar.both_wrong == 28
-    assert report.mcnemar.p_value == pytest.approx(25232 / 262144)
+    # IMPLEMENTATION_LOG 2026-10-26 and 2026-10-28): on the 79-project
+    # dataset, 16 vs. 7 discordant projects gives
+    # p = 2 * sum(C(23, k) for k <= 7) / 2**23 = 781312 / 8388608, so H0 is
+    # not rejected at 0.05 despite the accuracy gap above (v1.0: 13 vs. 5,
+    # p = 25232 / 262144).
+    assert report.mcnemar.both_correct == 21
+    assert report.mcnemar.model_only_correct == 16
+    assert report.mcnemar.baseline_only_correct == 7
+    assert report.mcnemar.both_wrong == 35
+    assert report.mcnemar.p_value == pytest.approx(781312 / 8388608)
     assert report.mcnemar.significance_level == 0.05
     assert not report.mcnemar.null_hypothesis_rejected
 
@@ -69,9 +73,9 @@ def test_evaluation_main_renders_summary(capsys: pytest.CaptureFixture[str]) -> 
     assert "Baseline (max Layer 3 severity, not learned)" in output
     assert "Leave-One-Out Predictions" in output
     assert "Leave-One-Out Confusion Matrix" in output
-    assert "0.484" in output
+    assert "0.468" in output
     assert "Exact McNemar Test" in output
-    assert "0.0963" in output
+    assert "0.0931" in output
     assert "not rejected" in output
 
 
@@ -84,18 +88,18 @@ def test_build_json_report_returns_machine_readable_summary() -> None:
     baseline = cast(Mapping[str, object], payload["baseline"])
 
     assert payload["contract_path"] == str(REAL_CONTRACT_PATH.resolve())
-    assert payload["example_count"] == 64
-    assert in_sample["accuracy"] == pytest.approx(42 / 64)
+    assert payload["example_count"] == 79
+    assert in_sample["accuracy"] == pytest.approx(54 / 79)
     assert leave_one_out["macro_f1"] == pytest.approx(report.leave_one_out.macro_f1)
-    assert len(cast(list[object], leave_one_out["predictions"])) == 64
-    assert baseline["accuracy"] == pytest.approx(23 / 64)
-    assert len(cast(list[object], baseline["predictions"])) == 64
+    assert len(cast(list[object], leave_one_out["predictions"])) == 79
+    assert baseline["accuracy"] == pytest.approx(28 / 79)
+    assert len(cast(list[object], baseline["predictions"])) == 79
     assert payload["mcnemar"] == {
-        "both_correct": 18,
-        "model_only_correct": 13,
-        "baseline_only_correct": 5,
-        "both_wrong": 28,
-        "p_value": pytest.approx(25232 / 262144),
+        "both_correct": 21,
+        "model_only_correct": 16,
+        "baseline_only_correct": 7,
+        "both_wrong": 35,
+        "p_value": pytest.approx(781312 / 8388608),
         "significance_level": 0.05,
         "null_hypothesis_rejected": False,
     }
@@ -111,7 +115,7 @@ def test_evaluation_main_writes_json_export(tmp_path: Path) -> None:
     assert exit_code == 0
     payload = json.loads(output_path.read_text(encoding="utf-8"))
     assert payload["dataset_path"].endswith("layer4_projects.json")
-    assert payload["in_sample"]["accuracy"] == pytest.approx(42 / 64)
+    assert payload["in_sample"]["accuracy"] == pytest.approx(54 / 79)
     assert payload["leave_one_out"]["confusion"]
     assert payload["baseline"]["confusion"]
 
@@ -134,7 +138,7 @@ def test_evaluation_main_writes_csv_exports(tmp_path: Path) -> None:
     with confusion_path.open(encoding="utf-8", newline="") as handle:
         confusion_rows = list(csv.DictReader(handle))
 
-    assert len(prediction_rows) == 64
+    assert len(prediction_rows) == 79
     assert prediction_rows[0].keys() == {"index", "actual", "predicted", "confidence"}
     assert confusion_rows
     assert confusion_rows[0].keys() == {"actual", "predicted", "count"}

@@ -56,8 +56,7 @@ def test_score_features_assigns_expected_base_scores_and_severities(
         ("CWE-284", "Controller.java", 80, RiskSeverity.HIGH),
         ("CWE-287", "AuthService.java", 75, RiskSeverity.HIGH),
         ("CWE-798", "Service.java", 90, RiskSeverity.CRITICAL),
-        ("CWE-1035", "pom.xml", 90, RiskSeverity.CRITICAL),
-        ("CWE-1035", "build.gradle", 90, RiskSeverity.CRITICAL),
+        ("CWE-89", "UserRepository.java", 85, RiskSeverity.CRITICAL),
     )
 
     for cwe_id, filename, expected_score, expected_severity in cases:
@@ -68,10 +67,7 @@ def test_score_features_assigns_expected_base_scores_and_severities(
 
         assert scored.score == expected_score
         assert scored.severity is expected_severity
-        assert (
-            scored.factors[0]
-            == f"base {cwe_id} score {expected_score if cwe_id != 'CWE-1035' else 85}"
-        )
+        assert scored.factors[0] == f"base {cwe_id} score {expected_score}"
 
 
 def test_score_features_boosts_config_hardcoded_credentials(tmp_path: Path) -> None:
@@ -90,12 +86,14 @@ def test_score_features_boosts_config_hardcoded_credentials(tmp_path: Path) -> N
 
 
 def test_score_features_reduces_score_when_line_is_missing(tmp_path: Path) -> None:
-    feature = _feature(tmp_path, "CWE-1035", "pom.xml", line=None)
+    # CWE-89's base 85 sits exactly on the critical threshold, so losing
+    # traceability drops it a band - the -5 must be applied, not skipped.
+    feature = _feature(tmp_path, "CWE-89", "UserRepository.java", line=None)
 
     scored = score_features((feature,))[0]
 
-    assert scored.score == 85
-    assert scored.severity is RiskSeverity.CRITICAL
+    assert scored.score == 80
+    assert scored.severity is RiskSeverity.HIGH
     assert any("source line is unavailable" in factor for factor in scored.factors)
 
 
@@ -180,25 +178,8 @@ def test_score_features_rejects_unexpected_redacted_value(tmp_path: Path) -> Non
         score_features((feature,))
 
 
-def test_score_features_boosts_gradle_known_vulnerable_dependency(tmp_path: Path) -> None:
-    """Mirrors the pom.xml boost - the underlying concern (a declared,
-    known-vulnerable dependency) is identical regardless of build tool,
-    so there is no principled reason to score it differently."""
-    feature = _feature(tmp_path, "CWE-1035", "build.gradle")
+def test_score_features_rejects_sql_injection_from_a_config_file(tmp_path: Path) -> None:
+    feature = _feature(tmp_path, "CWE-89", "application.yml")
 
-    scored = score_features((feature,))[0]
-
-    assert scored.score == 90
-    assert scored.severity is RiskSeverity.CRITICAL
-    assert "known vulnerable dependency is declared in build.gradle" in scored.factors[1]
-
-
-def test_score_features_boosts_gradle_kts_known_vulnerable_dependency(
-    tmp_path: Path,
-) -> None:
-    feature = _feature(tmp_path, "CWE-1035", "build.gradle.kts")
-
-    scored = score_features((feature,))[0]
-
-    assert scored.score == 90
-    assert scored.severity is RiskSeverity.CRITICAL
+    with pytest.raises(ValueError, match="CWE-89 cannot be scored from source_type='config'"):
+        score_features((feature,))

@@ -1,6 +1,6 @@
 {
   "dataset_path": "layer4_projects.json",
-  "dataset_sha256": "8b3b12079df265ad1b6af6eddf58ece6bdcef59cc034f36190ba5c3846afa2ca",
+  "dataset_sha256": "417e3b6e10eb9d08385936ab4fd4d52d892906209c9f658c2f5714c6cada8866",
   "feature_names": [
     "finding_count",
     "max_rule_score",
@@ -13,15 +13,14 @@
     "cwe_284_count",
     "cwe_287_count",
     "cwe_798_count",
-    "cwe_1035_count",
+    "cwe_89_count",
     "java_source_count",
     "config_source_count",
-    "pom_source_count",
     "missing_line_count",
     "has_access_control_and_input_validation",
     "has_secret_and_access_control",
     "has_secret_and_authentication",
-    "has_secret_and_vulnerable_dependency",
+    "has_access_control_and_sql_injection",
     "same_file_access_control_and_input_validation",
     "same_file_secret_and_access_control",
     "has_sensitive_domain_signal"
@@ -35,5 +34,5 @@
   "model_kind": "random_forest_retrain_v1",
   "random_state": 42,
   "schema_version": 1,
-  "training_example_count": 64
+  "training_example_count": 79
 }

@@ -139,7 +139,7 @@ def test_thesis_orchestrator_writes_scan_and_evaluation_artifacts(
     assert thesis_summary["evaluation"]["manifest_file_relative"] == (
         "evaluation/bundle-20260723-120100/bundle_manifest.json"
     )
-    assert thesis_summary["evaluation"]["leave_one_out_accuracy"] == pytest.approx(31 / 64)
+    assert thesis_summary["evaluation"]["leave_one_out_accuracy"] == pytest.approx(37 / 79)
     assert thesis_summary_schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert thesis_summary_schema["properties"]["schema_version"]["const"] == 2
     assert thesis_summary_schema["properties"]["export_mode"]["const"] == "combined_thesis_summary"
@@ -291,12 +291,12 @@ def test_combined_scan_captures_shap_runtime_failure(
     assert "Traceback" not in stderr
 
 
-def test_run_scan_handles_a_gradle_only_project_end_to_end(tmp_path: Path) -> None:
-    """A project with only a build.gradle (no java/config/pom.xml) must
-    not be treated as "nothing found" - a real, now-fixed gap found by
-    independent QA on main.py's own equivalent path, confirmed here to
-    be fixed in the orchestrator's independently-wired "nothing found"
-    check, exit-code contract, and scan_report.json payload too."""
+def test_run_scan_reports_nothing_to_scan_for_a_build_file_only_project(
+    tmp_path: Path,
+) -> None:
+    """Build files are no longer read (CWE-1035 was replaced by CWE-89 on
+    2026-10-28), so a project with only a build.gradle has nothing in scope.
+    It must be reported as an explicit error, never as a clean scan."""
     scan_path = tmp_path / "project"
     scan_path.mkdir()
     (scan_path / "build.gradle").write_text(
@@ -315,10 +315,7 @@ def test_run_scan_handles_a_gradle_only_project_end_to_end(tmp_path: Path) -> No
     )
 
     report = json.loads(artifacts.report_path.read_text(encoding="utf-8"))
-    assert report["error_message"] is None
-    assert len(report["gradle_files"]) == 1
-    assert report["gradle_files"][0]["dependency_count"] == 1
-    assert report["finding_count"] == 1
-    assert report["scored_finding_count"] == 1
-    assert report["scored_findings"][0]["cwe_id"] == "CWE-1035"
-    assert report["project_risk_report"] is not None
+    assert report["exit_code"] == 1
+    assert report["error_message"] == f"No .java/config files found under {scan_path}"
+    assert report["finding_count"] == 0
+    assert report["project_risk_report"] is None

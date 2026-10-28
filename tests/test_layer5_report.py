@@ -59,7 +59,9 @@ def test_explain_project_risk_returns_sorted_contributions_and_probability_sum(
     critical_project = (
         _scored_finding(tmp_path, "CWE-798", "Controller.java", identifier="password"),
         _scored_finding(tmp_path, "CWE-284", "Controller.java", identifier="login"),
-        _scored_finding(tmp_path, "CWE-1035", "pom.xml", line=None, identifier="log4j-core"),
+        _scored_finding(
+            tmp_path, "CWE-89", "UserRepository.java", line=None, identifier="em.createQuery"
+        ),
     )
     model = train_project_risk_model(
         (
