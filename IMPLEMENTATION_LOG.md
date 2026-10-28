@@ -12900,3 +12900,71 @@ So all 48 findings are genuinely string-built query text, but only 10 (all in We
 **Effect on thesis chapters:** Chapter 4 (RQ6) reports the table above and separates "pattern present" (48/48) from "exploitable" (10/48), with WebGoat's 5 misses as the recall evidence. Chapter 5 states the limits: one method only, no data flow, Cypher matched as query text, and Syncope's unscannable modules.
 
 **Freeze/handoff:** Rule refinements are inside the CWE-89 module, which is still in review. Recommend independent QA together with the entry above.
+
+## [2026-10-28] - Independent QA of the CWE-89 branch: rule evaluation rewritten, earlier figures corrected
+**What the plan said:** Per Section 11, the CWE-89 branch (commits 308036c to 7049271) needed an independent QA pass before merge and tag v2.0.
+
+**What we actually did / found:** A fresh agent with no memory of the build reviewed `git diff main...cwe-89-sql-injection`. It confirmed:
+- the gates, each exit code checked: 629 passed;
+- the pre-registration order (d7284c1 at 08:21 comes before acbe59a at 08:34, the first commit containing any of the 16 projects, and none of the 16 is in the d7284c1 tree);
+- the labels are byte-identical to the pre-registration file;
+- zero drift between the stored findings and a fresh scan (79 projects, 151 findings);
+- every evaluation figure (37/79, 28/79, McNemar 21/16/7/35 with p = 781312/8388608), the human baseline, the scan timing, the contract hash and feature schema, and the removal of dead references.
+
+Its verdict was **not clean**, with these findings. All are fixed in 71d002e unless stated otherwise:
+1. **Blocking: every StringBuilder query was flagged**, even a fully constant, parameterised one. The builder's `new StringBuilder(...)` initializer counted as non-constant. Behind it, chained appends (`sb.append(a).append(b)`) were never recorded, so fixing the initializer alone would have created false negatives.
+2. **Parser disagreement.** javalang missed `Q.formatted(name)`, `tpl.formatted(name)` and `base.concat(name)`. Tree-sitter missed `"...'".concat(n).concat("'")`.
+3. **False positive on `sql = sql + " AND x = ?"`**: the depth cap treated the self-reference as unknown.
+4. **Cubic cost.** Three 300-term variable chains took 56.7s, so a file of about 7 KB could exceed the 300s supervisor budget and lose the whole scan.
+5. **Test gaps.** Branch coverage was 84%, and several mutations of the rule still passed all 27 tests.
+6. **Quadratic regex**: `select[\s\S]*from` took 29s on 140 KB.
+7. **False positives on generic calls**: URLs (`?id=`), LDAP filters (`(uid=`), keys (`session=`) and prose ("where ... in group").
+8. **Nits**: all-constant `String.format`/`formatted` flagged; Tree-sitter treated `-1`, binary literals and varargs elements as non-constant; ternary or cast SQL arguments and initializer blocks unanalysed; an unlabelled sample password; stale Section 7 figures.
+9. **The batch is engineered, not natural AI output** (see the corrections below).
+
+**The fix**, a rewrite of `cwe_89.py`'s evaluation logic (same sinks, same messages):
+- Each local variable's properties (non-constant? why? which literal fragments?) are computed once per method and memoised, with a cycle guard instead of a depth cap. A revisit during its own computation adds nothing, and results computed under another variable's cycle are not cached.
+- Builder constness comes from the constructor arguments and every append, chained ones included, on both parsers.
+- `formatted`/`concat` on literals, constants, locals and chained calls, plus `String.format`/`String.join`, are flagged only when some input is non-constant, identically on both parsers.
+- `+` chains are flattened iteratively.
+- SQL-text matching is linear: two-part shapes are two separate searches. A trailing comparison needs a word and a space before it, and `WHERE` needs a comparison or an IN list.
+- Top-level ternary and cast SQL arguments are analysed. Numeric arrays and varargs, unary minus and binary/octal literals agree across the parsers. Initializer blocks remain unanalysed, and the docstring now says so.
+- `_tree_sitter_java.walk` is now iterative, with the same visiting order, so deep expressions cannot hit the recursion limit in any rule.
+- javalang's own recursive tree walk still fails on thousands of chained terms, a pre-existing v1.0 behaviour. `main.py`, the orchestrator and the human baseline now catch that `RecursionError` and fail closed with "Rule evaluation failed: a file nests expressions too deeply to analyse safely..." instead of a traceback. This was checked end to end on a real 3,000-term file.
+- The sample password in `ai-admin-user-lookup-service` is labelled with a comment on the last line, so its finding line is unchanged.
+
+Verification:
+- The agent's own 69 javalang/Tree-sitter comparison cases now agree on every case.
+- Stress: the 300-term chains take 0.6s on javalang and 0.01s on Tree-sitter; the ambiguous-sink variant went from 13.6s to 0.6s; regex inputs of 140 KB take 0.04s.
+- 30 new test cases (most run through both parsers at once).
+- 14 mutations of the rule (builder chains, String.format/join, qualified formatted/concat, the cycle default, typed-safe names, chained appends, the SQL-text check in both directions, the ternary reason) each fail the suite.
+- Branch coverage of `cwe_89.py` is 91%.
+- **The stored dataset still equals a fresh scan, so the single evaluation run stands unchanged.**
+- Full suite 661 passed; black, ruff, mypy and `git diff --check` exit 0.
+
+**Corrections to the earlier 2026-10-28 entries** (the log is append-only, so they are recorded here):
+- **Macro-F1 is 0.487 (0.48747), not 0.488.**
+- **`has_access_control_and_sql_injection`** is a project-level co-occurrence feature (both CWEs anywhere in the project), not "an endpoint" as the methodology entry said.
+- **Real-repo CWE-89 review**, re-run with the fixed rule:
+
+| Repository | Findings | Exploitable from request input | Change |
+|---|---|---|---|
+| WebGoat | 12 | 10 lessons | unchanged |
+| spring-petclinic-rest | 9 | 0 | unchanged |
+| Syncope | 22 (Neo4j 12, Flowable 2, `fit/` 8) | 0 | was 27: 5 constant Cypher/builder queries are no longer flagged |
+| genie, quarkus-super-heroes, RealWorld, petclinic-microservices, xs2a | 0 | - | unchanged |
+
+  So the rule raises **43 findings, 10 of them exploitable**. Every remaining finding concatenates a value the rule cannot prove constant (a method call, a `String` id, a request value), so "48/48 pattern present" is superseded. Recall on WebGoat's deliberate SQL injection lessons is **10/15**. The 5 misses are the documented one-method limit.
+- **Syncope has 35 module directories, not 33.** The per-module harness scanned 29. Supervised `main.py` then completed 3 of the remaining 6 (`common/idm`, `core/provisioning-api`, `core/spring`), all with 0 CWE-89 findings. **3 could not be scanned in this run**: `client/idrepo`, `core/persistence-jpa` and `core/provisioning-java`, each crashing 3 out of 3 times through `main.py`. The crash is non-deterministic; the QA agent saw `core/provisioning-java` complete once in 3 attempts. Syncope's JPA layer therefore stays unreviewed.
+- **The 16-project batch is a controlled, designed batch, not natural AI output.** The earlier AI batches came from non-leading prompts that never named a vulnerability (2026-09-03). This batch was written by Claude Opus 5.5 (the build session's own model) to exercise named constructs, and its pre-registered rationales name them. The labels do not mirror the rubric: the baseline gets 6/16. But the 9/9 detections on this batch say nothing about recall. WebGoat (10/15) is the recall evidence. Chapter 3 must describe the batch as designed.
+
+Pre-existing issues found but not fixed (v1.0 behaviour, logged as limitations): a 140 KB single-literal file took 43s to parse while reporting "ok", despite the 5s soft parse timeout. The root cause was not found.
+
+**Why:** Closes every finding of the independent pass inside the CWE-89 module. Corrects the log where it overstated precision, mis-counted modules or mis-described the batch and one feature.
+
+**Effect on thesis chapters:**
+- **Chapter 3:** describes the batch as designed, the rule's memoised per-method analysis and its documented limits, and the corrected feature description.
+- **Chapter 4 (RQ6):** reports 43 findings, 10 exploitable, recall 10/15 on WebGoat's lessons, and Syncope's 3 unscannable modules. The macro-F1 is 0.487.
+- **Chapter 5:** the one-method limit and the absence of data flow are the main detection limits; the parse-time issue is future work.
+
+**Freeze/handoff:** Fixes reviewed only in the build session so far. The same independent agent re-checks 71d002e before merge and tag v2.0.
