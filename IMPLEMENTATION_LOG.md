@@ -12968,3 +12968,42 @@ Pre-existing issues found but not fixed (v1.0 behaviour, logged as limitations):
 - **Chapter 5:** the one-method limit and the absence of data flow are the main detection limits; the parse-time issue is future work.
 
 **Freeze/handoff:** Fixes reviewed only in the build session so far. The same independent agent re-checks 71d002e before merge and tag v2.0.
+
+## [2026-10-29] - Independent re-check of the CWE-89 fixes: one medium finding (exponential cost under a cycle) fixed
+**What the plan said:** The 2026-10-28 QA entry ended with the same independent agent re-checking 71d002e (and 5712232) before merge and tag v2.0.
+
+**What the re-check found:** A fresh Sonnet agent re-ran every gate (pytest 661 passed, mypy, ruff, black, `git diff --check`, all exit 0) and closed the nine original findings, except finding 4 (cost), which it closed only partly. Its verdict was **not clean**, with one medium finding:
+1. **Medium: exponential cost when a cycle sits under a fan-out of references.** `_Memo.resolve` cached a result only if no cycle was hit while computing it. A single `v0 = v0 + "y"` at the bottom of `vN = v(N-1) + v(N-1) + v(N-1)` therefore left every level uncached, and each level was recomputed once per reference. Times grew about 3x per level: depth 12 took 3.9s and depth 14 took 34.7s, on both parsers, for every memo. This is the same risk as original finding 4: a small file could exceed the 300s supervisor budget and lose the whole scan.
+2. Low: `(char) n` with an `int n` counts as constant. Not fixed: a negligible false negative, recorded here.
+3. Low, pre-existing: a 3,000-term `+` chain still raises `RecursionError` on the javalang path in `cwe_798`, `cwe_287` and `cwe_89`. The fail-closed handling added on 2026-10-28 already covers it.
+
+The agent suggested caching a name when the cycle it hit was its own. Before fixing, the build session measured a second shape that this would not cover, a cycle back to the top of the fan-out (`v0 = v25 + "y"`). It was just as exponential: 3.5s at depth 12, and more than 15s at depth 25 on both parsers.
+
+**What we did:** `_Memo` now finds strongly connected components as it resolves (Tarjan's algorithm):
+- Every property it memoises is an OR or a union over all reachable names: whether a name is non-constant, whether it has a reason, and its literal fragments. So all names in one component share one answer, and the component's first name has the complete answer when it finishes.
+- A name revisited while its component is still open returns its answer so far, instead of being recomputed.
+- When the component closes, every member is cached with `settle(name, own, complete)`:
+  - non-constant takes the complete answer;
+  - reasons keep the member's own reason, or else say "variable 'm' built by" the complete reason;
+  - fragments keep the member's own order and add the rest of the component's.
+- If a computation raises (for example `RecursionError`), the open component is forgotten, so no partial answer is ever trusted later.
+
+**Tests and checks:**
+- Stress, both parsers, child processes with a time cap: the self-loop, cycle-to-top and ambiguous-sink shapes at depth 25 with fan-out 3 now take 0.004s or less. Before the fix they took more than 15s.
+- **Differential test against HEAD's rule:** 4,000 distinct random method bodies with assignment cycles, `+=`, builders, `formatted`/`concat`/`String.format`/`String.join`, ternaries, casts and ambiguous sinks, each run on both parsers (6,848 findings). **Which calls are flagged was identical in every case.** Two bodies, on both parsers, differed in message text only, both in cycles. In each, the old text went round the loop ("variable 'v0' built by variable 'v5' built by variable 'v0' built by appending"), and the new one gives the direct reason ("variable 'v0' built by appending"). An earlier draft, without the member's name in a fallback reason, gave the same flags on 3,000 bodies but one message that named the component's first variable instead of the member. Adding the name prefix fixed it.
+- **Real repositories, HEAD rule against the fixed rule on the same parsed files:** the finding lists and messages are identical. WebGoat has 12, spring-petclinic-rest 9, the four Syncope modules 12 + 2 + 3 + 5, and genie, quarkus-super-heroes, RealWorld, petclinic-microservices and xs2a 0. That is 43 in total, as logged on 2026-10-28.
+- **The stored dataset equals a fresh scan:** 79 projects, 151 findings, 0 mismatches. So the v2.0 evaluation stands unchanged.
+- **New tests** (7 cases): the fan-out test on both shapes, constant and non-constant, through both parsers with a 10s cap; cycle members settled the same whichever sink is checked first, with the member's own name in its reason; and the memo forgetting an open component when `compute` raises.
+- **Mutations:** dropping the reason fallback fails the suite, and so does caching every name as if it closed its own cycle. Returning nothing instead of the partial answer on a revisit passes. This is expected: members are settled from the complete answer when their component closes, so that change affects only message wording, never which calls are flagged.
+- Full suite 668 passed. black, ruff, mypy and `git diff --check` each exit 0. Branch coverage of `cwe_89.py` is 92% (it was 91%).
+
+**Found and not fixed (pre-existing Layer 1 behaviour, logged as a limitation):** while running the differential test, one process that parsed a few hundred small generated files in a row died with SIGSEGV (exit 139). Each failing file parsed fine alone, five times out of five. The crash happened with parsing only and no rule code: at body 277, against body 171 when the rules also ran. It recurred at the same point on a repeat run of the same sequence. So in these runs the native parser crash depended on the history of parses in one process, not on any single file or on the rule code. This may be what lies behind the known Syncope crash (exit 3, 2026-10-22 and 2026-10-28). It was not investigated further because Layer 1 parsing is frozen. `main.py` and the evaluation entry points already run under the process supervisor, so such a crash is reported, never silent. The differential test was rerun in chunks of 50 bodies per process.
+
+**Why:** It closes the re-check's only medium finding. It also covers the shape the suggested fix would have missed.
+
+**Effect on thesis chapters:**
+- **Chapter 3:** the CWE-89 rule's per-method analysis is memoised over strongly connected components, so its cost is linear in the method's assignments, cycles included.
+- **Chapter 4:** no figure changes.
+- **Chapter 5:** the native parser crash's dependence on parse history is a robustness limitation and future work, next to the Syncope crash.
+
+**Freeze/handoff:** Reviewed only in the build session. Recommend a fresh, independent re-check of this commit (gates, the fan-out stress on both shapes, and the cycle tests) before merge and tag v2.0.

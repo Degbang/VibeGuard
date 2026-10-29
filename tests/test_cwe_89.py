@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from vibeguard.layer1_static.ast_parser import parse_file
-from vibeguard.layer1_static.rules.cwe_89 import CWE_ID, _looks_like_sql, detect_in_java
+from vibeguard.layer1_static.rules.cwe_89 import CWE_ID, _looks_like_sql, _Memo, detect_in_java
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -568,6 +568,82 @@ def test_detect_in_java_stays_fast_on_long_assignment_chains(tmp_path: Path) -> 
 
     assert javalang_labels == tree_sitter_labels == set()
     assert elapsed < 10
+
+
+@pytest.mark.parametrize("cycle", ['v0 = v0 + "y";', 'v0 = v25 + "y";'])
+@pytest.mark.parametrize(("bottom", "flagged"), [('"x"', False), ("p", True)])
+def test_detect_in_java_stays_fast_on_cycles_under_a_fan_out(
+    tmp_path: Path, cycle: str, bottom: str, flagged: bool
+) -> None:
+    """Re-check finding 1 (2026-10-29): a name under a cycle was never
+    cached, so a fan-out above it was recomputed once per reference, about
+    3x per level (depth 14 took 35s). Covers a self-loop at the bottom and
+    a cycle back to the top of the fan-out."""
+    declarations = "".join(
+        f"        String v{i} = v{i - 1} + v{i - 1} + v{i - 1};\n" for i in range(1, 26)
+    )
+    body = (
+        "    public Object m(String p) {\n"
+        f"        String v0 = {bottom};\n"
+        f"{declarations}"
+        f"        {cycle}\n"
+        '        return jdbcTemplate.queryForList("SELECT * FROM t WHERE q = " + v25);\n'
+        "    }\n"
+    )
+
+    start = time.perf_counter()
+    javalang_labels, tree_sitter_labels = _both_paths(tmp_path, "FanCycle", body)
+    elapsed = time.perf_counter() - start
+
+    expected = {"jdbcTemplate.queryForList (string concatenation)"} if flagged else set()
+    assert javalang_labels == tree_sitter_labels == expected
+    assert elapsed < 10
+
+
+@pytest.mark.parametrize("first", ["r", "m"])
+def test_detect_in_java_settles_every_name_in_an_assignment_cycle(
+    tmp_path: Path, first: str
+) -> None:
+    """``r`` and ``m`` are built from each other. Whichever sink is checked
+    first, both get the same answer, and ``m``'s reason names ``m``."""
+    sinks = {
+        "r": "        jdbcTemplate.queryForList(r);\n",
+        "m": "        jdbcTemplate.query(m);\n",
+    }
+    second = "m" if first == "r" else "r"
+    body = (
+        "    public void m(String p) {\n"
+        '        String r = "SELECT * FROM t";\n'
+        "        String m = r;\n"
+        "        r = m;\n"
+        '        r = "SELECT * FROM t WHERE x = " + p;\n'
+        f"{sinks[first]}{sinks[second]}"
+        "    }\n"
+    )
+
+    javalang_labels, tree_sitter_labels = _both_paths(tmp_path, "Cycle", body)
+
+    assert javalang_labels == {
+        "jdbcTemplate.queryForList (variable 'r' built by string concatenation)",
+        "jdbcTemplate.query (variable 'm' built by variable 'r' built by string concatenation)",
+    }
+    assert tree_sitter_labels == javalang_labels
+
+
+def test_memo_forgets_an_open_component_when_compute_raises() -> None:
+    """A failure inside a cycle (for example a RecursionError) must not leave
+    a partial answer behind that a later lookup would trust."""
+    memo = _Memo()
+
+    def compute_a() -> bool:
+        memo.resolve("b", lambda: memo.resolve("a", lambda: True, False), False)
+        raise RecursionError
+
+    with pytest.raises(RecursionError):
+        memo.resolve("a", compute_a, False)
+
+    assert (memo.results, memo.open_index, memo.partial, memo.open_names) == ({}, {}, {}, [])
+    assert memo.resolve("a", lambda: True, False) is True
 
 
 @pytest.mark.parametrize("keyword", ["select ", "where ", "grant x "])

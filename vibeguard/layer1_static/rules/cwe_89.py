@@ -40,7 +40,8 @@ Both parser paths are implemented (Section 1 of CLAUDE.md): javalang
 first, Tree-sitter when javalang could not parse the file. Each local
 variable's properties are computed once per method (memoised), so long
 assignment chains cost linear, not cubic, time (independent QA,
-2026-10-28).
+2026-10-28), and so do assignment cycles under a fan-out of references
+(independent re-check, 2026-10-29).
 """
 
 from __future__ import annotations
@@ -188,40 +189,91 @@ _MESSAGE = (
 _T = TypeVar("_T")
 
 
+def _take_complete(name: str, own: Any, complete: Any) -> Any:
+    return complete
+
+
+def _own_reason_first(name: str, own: str | None, complete: str | None) -> str | None:
+    # A member's own reason is kept. Without one, the member is built from
+    # the component's first name, whose reason is complete, so whether a
+    # reason exists stays exact.
+    if own is not None or complete is None:
+        return own
+    return f"variable '{name}' built by {complete}"
+
+
+def _own_texts_first(name: str, own: tuple[str, ...], complete: tuple[str, ...]) -> tuple[str, ...]:
+    # Same fragments as the component (the union is shared), in the order
+    # the member itself reached them first.
+    return tuple(dict.fromkeys(own + complete))
+
+
 @dataclass
 class _Memo:
-    """One per-variable property, computed once and guarded against cycles.
+    """One per-variable property, computed once per method, exact on cycles.
 
-    A name revisited while it is still being computed is an assignment
-    cycle (``sql = sql + "..."``). The revisit returns ``on_cycle``, which
-    adds nothing new, so the other assignments decide. A result computed
-    under someone else's cycle is not cached, because it may be missing a
-    contribution that flows back through that cycle; the outermost result
-    always is, since every path from it was followed.
+    The names a property depends on can form cycles (``sql = sql + "..."``,
+    or two variables built from each other). Every property here is an OR
+    or a union over all reachable names, so all names in one strongly
+    connected component share one answer. ``resolve`` finds the components
+    as it goes (Tarjan's algorithm). A name revisited while its component is
+    still open returns its answer so far, which adds nothing new. When the
+    component's first name finishes, its result is complete, and every
+    other member is settled from it with ``settle(name, own, complete)``. Each
+    name is computed once, even under a fan-out of references above a
+    cycle; caching only cycle-free results was exponential there
+    (independent re-check, 2026-10-29).
     """
 
+    settle: Callable[[str, Any, Any], Any] = _take_complete
     results: dict[str, Any] = field(default_factory=dict)
-    visiting: set[str] = field(default_factory=set)
-    cycle_hits: int = 0
+    open_index: dict[str, int] = field(default_factory=dict)
+    partial: dict[str, Any] = field(default_factory=dict)
+    open_names: list[str] = field(default_factory=list)
+    next_index: int = 0
+    low: int = 0
 
     def resolve(self, name: str, compute: Callable[[], _T], on_cycle: _T) -> _T:
         """Return ``name``'s cached property, computing it on first use."""
         if name in self.results:
             cached: _T = self.results[name]
             return cached
-        if name in self.visiting:
-            self.cycle_hits += 1
-            return on_cycle
-        outermost = not self.visiting
-        hits_before = self.cycle_hits
-        self.visiting.add(name)
+        if name in self.open_index:
+            self.low = min(self.low, self.open_index[name])
+            revisited: _T = self.partial.get(name, on_cycle)
+            return revisited
+        index = self.next_index
+        self.next_index += 1
+        self.open_index[name] = index
+        self.open_names.append(name)
+        caller_low, self.low = self.low, index
         try:
             result = compute()
-        finally:
-            self.visiting.discard(name)
-        if outermost or self.cycle_hits == hits_before:
-            self.results[name] = result
+        except BaseException:
+            self._close(name, None, keep=False)
+            self.low = caller_low
+            raise
+        if self.low < index:
+            # A caller's component is still open: keep this partial answer.
+            self.partial[name] = result
+            self.low = min(caller_low, self.low)
+        else:
+            self._close(name, result, keep=True)
+            self.low = caller_low
         return result
+
+    def _close(self, first: str, complete: Any, keep: bool) -> None:
+        """Settle every member of ``first``'s component, or forget them on error."""
+        while True:
+            member = self.open_names.pop()
+            del self.open_index[member]
+            own = self.partial.pop(member, complete)
+            if keep:
+                self.results[member] = (
+                    complete if member == first else self.settle(member, own, complete)
+                )
+            if member == first:
+                return
 
 
 @dataclass
@@ -239,8 +291,8 @@ class _LocalValues:
     typed_safe: set[str] = field(default_factory=set)
     source: bytes = b""
     non_constant: _Memo = field(default_factory=_Memo)
-    reasons: _Memo = field(default_factory=_Memo)
-    texts: _Memo = field(default_factory=_Memo)
+    reasons: _Memo = field(default_factory=lambda: _Memo(settle=_own_reason_first))
+    texts: _Memo = field(default_factory=lambda: _Memo(settle=_own_texts_first))
 
     def contributions(self, name: str) -> list[object]:
         """Every value assigned or appended to ``name``."""
