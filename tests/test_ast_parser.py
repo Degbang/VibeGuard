@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import sys
@@ -291,6 +292,57 @@ def test_parse_switch_expression_uses_tree_sitter_fallback(tmp_path: Path) -> No
     assert result.tree is None
     assert result.tree_sitter is not None
     assert result.classes[0].name == "Switchy"
+
+
+def test_tree_sitter_line_numbers_do_not_drop_int_references() -> None:
+    """Reading a node's line must leave the row int's refcount unchanged.
+
+    tree-sitter 0.26.0's ``Point.row`` getter drops one reference per read.
+    Read once per line number, it freed shared small ints mid-scan and
+    crashed long scans (IMPLEMENTATION_LOG.md, 2026-10-29). Runs in a
+    child process so a regression cannot corrupt the test runner itself.
+    """
+    completed = _run_child_python("""
+        import itertools
+        import sys
+
+        from vibeguard.layer1_static._tree_sitter_java import (
+            node_line,
+            parse_java_source,
+            walk,
+        )
+
+        source = "class A {\\n" + "\\n" * 199 + "  void m() {}\\n}\\n"
+        root = parse_java_source(source).tree.root_node
+        method = next(n for n in walk(root) if n.type == "method_declaration")
+        assert node_line(method) == 201
+
+        before = sys.getrefcount(200)
+        for _ in itertools.repeat(None, 50):
+            node_line(method)
+        after = sys.getrefcount(200)
+        assert after == before, f"refcount of the row int moved by {after - before}"
+        print("child-ok")
+        """)
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "child-ok" in completed.stdout
+
+
+def test_layer1_never_reads_tree_sitter_point_row_or_column() -> None:
+    """Point reads must index the tuple, never use the leaking getters.
+
+    Walks each file's syntax tree rather than its text, so an aliased read
+    (``p = node.start_point; p.row``) is caught and docstrings are not.
+    """
+    offenders = [
+        f"{path.relative_to(REPO_ROOT)}:{node.lineno}"
+        for path in sorted((REPO_ROOT / "vibeguard").rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute) and node.attr in {"row", "column"}
+    ]
+
+    assert offenders == []
 
 
 def test_tree_sitter_fallback_preserves_extends_and_implements_summary(tmp_path: Path) -> None:

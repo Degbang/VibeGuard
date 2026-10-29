@@ -13007,3 +13007,86 @@ The agent suggested caching a name when the cycle it hit was its own. Before fix
 - **Chapter 5:** the native parser crash's dependence on parse history is a robustness limitation and future work, next to the Syncope crash.
 
 **Freeze/handoff:** Reviewed only in the build session. Recommend a fresh, independent re-check of this commit (gates, the fan-out stress on both shapes, and the cycle tests) before merge and tag v2.0.
+
+## [2026-10-29] - Native parser crash root-caused (a tree-sitter `Point.row` reference bug) and fixed; Syncope now scans whole; its JPA layer's CWE-89 findings reviewed
+**Status: drafted in the build session at the student's request, for the student's review.**
+
+**What the plan said:** The entry above logged the parse-history crash as found and not fixed, because Layer 1 parsing is frozen. The 2026-09-10 entry explained the Syncope crash as a native-binding bug sensitive to process memory footprint and contained it with the process supervisor. The 2026-10-28 entries left 3 Syncope modules unscannable, the JPA layer among them. The student asked for the root cause, approved a narrow Layer 1 fix, and asked for the newly scannable CWE-89 findings to be hand-reviewed.
+
+**What we found:**
+- **Root cause.** In `tree-sitter` 0.26.0 the C getters `Point.row` and `Point.column` return their int without a new reference, so each read drops one reference from it. Reading `Point(200, 201).row` four times took `sys.getrefcount(200)` from 16 to 12. Reading `point[0]` left it unchanged. No parsing is needed to show it.
+- VibeGuard read `.row` in one place: `_tree_sitter_java.node_line()`. Every Tree-sitter line number goes through it (19 call sites in `ast_parser.py` and the five rule modules).
+- Rows 0 to 256 are CPython's shared small ints. Each line-number read drained one reference from the shared object for that row, and at zero it was freed while still in use. Rows above 256 were freed on every read. This explains every earlier observation:
+  - the crash depended on parse history, not on any single file;
+  - `main.py`'s import graph (numpy, scikit-learn, shap) holds many references to small ints, which delayed the crash. The 2026-09-10 "process memory footprint" explanation is superseded;
+  - Syncope, with many Tree-sitter fallback files, crashed every time. The 2026-10-04 and 2026-10-22 preprocessor fixes made crashes rarer because they reduced Tree-sitter use, not because they removed a trigger file;
+  - values can be corrupted before the crash: in one probe the int `5` read back as 4294968296.
+- **How it was isolated.** The entry above's 400-body sequence was run in one process per mode. Tree-sitter parsing alone finished 800/800 with a shared or a fresh parser, on the main thread or a new thread. javalang alone also finished. Tree-sitter parsing plus `_build_tree_sitter_parsed_file`, on the main thread with no javalang and no file I/O, crashed at body 216 every time. Under lldb the fault was in `binary_op1` evaluating `start_point.row + 1`.
+
+**What we did:**
+- `node_line()` now returns `node.start_point[0] + 1`. Indexing goes through `tuple` and is reference-safe. The docstring records why.
+- Two tests in `tests/test_ast_parser.py`:
+  - in a child process, reading a node's line 50 times leaves the row int's refcount unchanged;
+  - no code under `vibeguard/` reads a `.row` or `.column` attribute, checked on each file's syntax tree, so aliased reads are caught and docstrings are not.
+  Restoring `.row` fails both.
+- Upgrading was not checked: this session had no network, and 0.26.0 was the latest release on 2026-09-10.
+
+**Verification:**
+- The four reproducers (the entry above's `parse_only.py` and three isolation modes) now finish 800/800. Before the fix each crashed every time.
+- **Whole Syncope through `main.py`:** before the fix 3/3 runs crashed (SIGSEGV, SIGBUS, SIGBUS, exit 3). After it, 3/3 runs completed: 2,942/2,942 Java files parsed, exit 1 (findings reported), byte-identical reports, about 95s each, no stderr output.
+- **All eight repositories** parse with 0 failures.
+- **Stored dataset against a fresh scan:** 79 projects, 151/151 findings identical. Only 2 of the dataset's 178 Java files use the Tree-sitter fallback, so the v2.0 evaluation was barely exposed to the bug and stands unchanged.
+- Full suite 670 passed. black, ruff, mypy and `git diff --check` each exit 0.
+
+**Syncope's JPA layer, CWE-89:** `core/persistence-jpa` has 84 findings, never scannable before. Each was classified by reading the code (static reading only, no execution):
+
+| Class | Findings |
+|---|---|
+| A compile-time entity class name concatenated; every value bound as `:param` or `?N` | 49 |
+| An internal identifier chosen by code (entity type lookup, fixed `"start"`/`"end"` callers, an `instanceof`-selected column); values bound | 10 |
+| A builder of constants and bound placeholders only | 7 |
+| Table, column or schema names from the deployment's content XML, database metadata or administrator-defined schema keys; values bound | 6 |
+| ORDER BY from the request's sort parameter, allowlisted against real entity fields (`findField`/`getField`/a fixed `switch`); the direction is an enum | 6 |
+| A user-supplied attribute value escaped by hand (quote doubling) inside a JSON literal; the JSON encoder doubles backslashes, so no breakout was found, but the value is not bound | 4 |
+| Request parameters reach a native-SQL string literal with no quote neutralisation on the static path: **candidate injection**, reachable only with a specific administrative entitlement, not confirmed by execution | 2 |
+
+- So 72 of the 84 carry no request input in the SQL text, 10 carry it with a mitigation the rule cannot see, and 2 are candidates.
+- The 2 candidates are in one query path, reachable only by a user holding a specific administrative entitlement. Their location is not written in this log, and the classification file (`evaluation_artifacts/final-2026-10-29/syncope_jpa_cwe89_review.json`) is gitignored, pending the student's responsible-disclosure decision. The scanned snapshot is upstream commit c550d2f (2026-09-30); current upstream was not checked.
+- The other categories' findings in the three previously unscannable modules (CWE-798/284/287/20) were not reviewed.
+
+**Correction to the 2026-10-28 real-repo entry:** one of Syncope's 12 Neo4j findings does not bind its values. It concatenates the same request parameters into a Cypher string literal. It is still graph-query text, outside CWE-89, but "values bound as `$params`" was wrong for it.
+
+**Updated RQ6 CWE-89 figures:**
+
+| Repository | Findings | Request-derived, no mitigation found |
+|---|---|---|
+| WebGoat | 12 | 10 (its deliberate lessons) |
+| spring-petclinic-rest | 9 | 0 |
+| Apache Syncope (JPA 84, Neo4j 12, Flowable 2, `fit/` 8) | 106 | 2 candidates (JPA, static reading only) |
+| genie, quarkus-super-heroes, RealWorld, petclinic-microservices, xs2a | 0 | - |
+
+That is 127 findings in total. Recall on WebGoat's SQL injection lessons stays 10/15. Syncope's other two previously unscannable modules (`client/idrepo`, `core/provisioning-java`) have no CWE-89 findings.
+
+**Why:** a memory-safety bug in the scanner can corrupt values before it crashes, so it is a blocking correctness issue for the frozen Layer 1 (Section 8), not only a robustness limitation. The fix is one line and changes no reported value.
+
+**Effect on thesis chapters:**
+- **Chapter 1 (1.8):** the sentence saying some modules could not be scanned because the parser library crashed no longer holds.
+- **Chapter 3:** the process supervisor stays as defence in depth against native failures.
+- **Chapter 4 (RQ6):** reports the CWE-89 table above. Scan timing must be re-run, because Syncope now completes (it was 86/87).
+- **Chapter 5:** the crash moves from an open limitation to found and fixed. It is an example of a native library bug surfacing through a correct-looking Python call. The disclosure decision belongs here too.
+
+**Independent QA (same day):** a fresh `thesis-qa` agent (Sonnet, read-only, no memory of the build) reviewed this change and the SCC change in the entry above. Its verdict was **clean for commit**, with no high or medium findings. It re-ran every gate (each exit 0, 670 passed) and confirmed:
+- the refcount bug on both getters;
+- that both new tests fail with `.row` restored;
+- that no other getter it probed (25 Node, Range and Point accessors) leaks;
+- whole Syncope completes (2/2 runs, byte-identical), and crashes again (exit 3, signal 11) with `.row` restored in a copy;
+- 151/151 dataset findings and the CWE-89 counts above (127);
+- the SCC memo, with its own 1,500-body differential fuzzer against HEAD (identical flags and messages) and new depth-25 cycle shapes (0.004s or less);
+- the JPA classification, including all request-derived findings. It could not refute the 2 candidates and found no validation on their path.
+
+Its three low findings were fixed before commit:
+- the candidates' precondition is a specific entitlement, not just authentication;
+- the source scan now walks each file's syntax tree, so an aliased `p = node.start_point; p.row` is caught too;
+- the call count (19 call sites, not 20) and the run time (about 95s) were corrected.
+
+**Freeze/handoff:** Layer 1 was reopened for `node_line()` only and is re-frozen with this entry. Next: commit, re-run the full evaluation (scan timing changes because Syncope now completes), then merge and tag v2.0.

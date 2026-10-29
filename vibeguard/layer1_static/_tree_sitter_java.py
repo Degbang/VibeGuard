@@ -46,8 +46,17 @@ def node_text(source: bytes, node: Node) -> str:
 
 
 def node_line(node: Node) -> int:
-    """Return a 1-based source line for a Tree-sitter node."""
-    return node.start_point.row + 1
+    """Return a 1-based source line for a Tree-sitter node.
+
+    Reads the row by index, not ``.row``: in tree-sitter 0.26.0 the
+    ``Point.row``/``Point.column`` getters return their int without a new
+    reference, so each read drops one reference from it. Enough reads free
+    a shared small int that is still in use, which crashed long scans
+    (SIGSEGV/SIGBUS, Apache Syncope every time) and can corrupt values
+    first. Indexing goes through ``tuple`` and is reference-safe
+    (IMPLEMENTATION_LOG.md, 2026-10-29).
+    """
+    return node.start_point[0] + 1
 
 
 def child_by_field(node: Node, field_name: str) -> Node | None:
