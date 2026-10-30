@@ -13143,3 +13143,14 @@ Its three low findings were fixed before commit:
 **What happened:** The student reported on 2026-10-28 that Dr. Linda Amoako Banning approved replacing CWE-1035 with CWE-89. This entry records that approval, which the entries closing v2.0 should have included. Nothing in the code or the figures changes. The `v2.0` tag stays on 2a1f677.
 
 **Effect on thesis chapters:** Chapter 3's deviations section (3.11) can state that the replacement was approved by the supervisor.
+
+## [2026-10-30] - Student accepted the open log entries; DRAFT review state cleared; one title corrected
+**What the plan said:** Fourteen entries dated 3 October (Layer 5 explainer coverage) through 23 October (CWE-287 review start) still carried "Status: DRAFT, pending student review", and the four 2026-10-29/30 entries (the CWE-89 re-check, the native-crash root cause and fix, the final v2.0 run, and the supervisor-approval record) had not been explicitly accepted.
+
+**What happened:** The student reviewed and approved all eighteen on 2026-10-30. They are now treated as accepted. All fourteen DRAFT entries shipped in v1.0 and passed the v1.0 independent QA. The log is append-only, so the original "DRAFT" lines stay as written and this entry supersedes them.
+
+**Correction:** the 2026-10-22 entry titled "Ninth real-world repository's CWE-798 findings reviewed" concerns the eighth repository. Only eight real repositories exist (see Section 7). The body is correct; the number in the title is not.
+
+**Why:** closes the review state so a later session does not reopen settled work.
+
+**Effect on thesis chapters:** none. These entries already informed Chapters 3/4/5 as written.
