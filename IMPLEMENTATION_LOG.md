@@ -13136,3 +13136,10 @@ Its three low findings were fixed before commit:
 - **Chapter 5:** the saturation to "critical" on large real codebases is a limitation. Future work is calibration on larger projects, or features scaled by project size.
 
 **Freeze/handoff:** v2.0 is frozen. The remaining work is writing the thesis. Two items sit outside the code: the responsible-disclosure decision (2026-10-29 entry), and an optional held-out validation set. If that set is built, its size and labels are fixed before any scan, it is evaluated once, and it is reported separately from the McNemar test.
+
+## [2026-10-30] - Supervisor approval of the CWE-89 replacement recorded
+**What the plan said:** The 2026-10-28 methodology-change entry said the student should tell Dr. Banning, since the five categories were in the approved proposal.
+
+**What happened:** The student reported on 2026-10-28 that Dr. Linda Amoako Banning approved replacing CWE-1035 with CWE-89. This entry records that approval, which the entries closing v2.0 should have included. Nothing in the code or the figures changes. The `v2.0` tag stays on 2a1f677.
+
+**Effect on thesis chapters:** Chapter 3's deviations section (3.11) can state that the replacement was approved by the supervisor.
