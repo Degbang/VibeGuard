@@ -13090,3 +13090,49 @@ Its three low findings were fixed before commit:
 - the call count (19 call sites, not 20) and the run time (about 95s) were corrected.
 
 **Freeze/handoff:** Layer 1 was reopened for `node_line()` only and is re-frozen with this entry. Next: commit, re-run the full evaluation (scan timing changes because Syncope now completes), then merge and tag v2.0.
+
+## [2026-10-30] - Final run on the committed v2.0 code; merged to `main` and tagged `v2.0`
+**What the plan said:** The 2026-10-29 entry ended with: commit, re-run the full evaluation (scan timing changes because Syncope now completes), then merge and tag v2.0. The student approved all three.
+
+**What we did / found:** At commit 8ae1812, the whole application was run in sequence: `evaluation.thesis_run`, `evaluation.evaluate`, `evaluation.human_baseline`, `main.py` on each of the eight repositories, then `evaluation.scan_timing --labelled-dataset` over the 79 projects and the eight repositories. Scan timing ran last with nothing else running. The artifacts are in `evaluation_artifacts/final-2026-10-29/` (gitignored).
+- **Evaluation: identical to 2026-10-28.** The leave-one-out prediction and confusion CSVs are byte-identical.
+  - Leave-one-out 37/79 (0.468), macro-F1 0.487.
+  - Fixed baseline 28/79 (0.354), macro-F1 0.359.
+  - In-sample 54/79.
+  - McNemar 21/16/7/35, exact two-sided p = 0.0931. H0 is not rejected.
+- **Human baseline: identical.** Layer 4 has 11/20 exact, 20/20 within one level, mean distance 0.70. The ground truth has 0.80 and the Layer 3 maximum 0.84.
+- **Scan timing: 87/87 completed** (86/87 on 2026-10-28).
+  - The 79 dataset projects: median 2.42s (2.30-2.80s).
+  - Real repositories: 2.84s (petclinic-microservices, 53 Java files) to 19.51s (genie, 702 files). WebGoat took 6.47s and xs2a 15.36s.
+  - Syncope took 91.52s for 2,942 files. This is its first completed timing.
+  - Peak scan memory was 457 MiB, up from 237 MiB. The increase is Syncope, which now completes.
+  - The lower dataset median (2.76s on 2026-10-28) is run-to-run variation; no change in this run affects it.
+  - Chapter 4 wording: about 2.5 seconds per controlled project, under 20 seconds for real repositories up to 702 Java files, about 92 seconds for the largest (2,942 files), and peak memory under 0.5 GiB on the 16 GB machine.
+- **Real-repository predictions** (full five-layer reports in `reports/`). The console's per-CWE row counts include one "How to Fix" row per CWE; the counts below exclude it.
+
+| Repository | Predicted | Findings |
+|---|---|---|
+| Apache Syncope | critical (0.903) | 530: CWE-284 376, CWE-89 106, CWE-798 47, CWE-287 1 |
+| WebGoat | critical (0.917) | 235: CWE-284 199, CWE-798 16, CWE-89 12, CWE-20 5, CWE-287 3 |
+| genie | critical (0.700) | 122: CWE-284 97, CWE-20 25 |
+| xs2a-adapter | critical (0.956) | 64: CWE-284 50, CWE-20 12, CWE-798 2 |
+| RealWorld | critical (0.969) | 20: CWE-284 19, CWE-798 1 |
+| spring-petclinic-microservices | medium (0.476) | 17: CWE-284 15, CWE-20 2 |
+| spring-petclinic-rest | critical (0.495) | 10: CWE-89 9, CWE-284 1 |
+| quarkus-super-heroes | critical (0.933) | 5: CWE-284 3, CWE-798 2 |
+
+  - Seven of eight are predicted critical. There is no ground truth for these repositories, so this is not an accuracy figure. It is still a limitation: the classifier was trained on small services with a handful of findings each, and real codebases with tens or hundreds of findings (mostly CWE-284) sit far outside that range.
+  - spring-petclinic-rest is critical (0.495) on 9 CWE-89 pattern findings that the 2026-10-28 review found not exploitable.
+- **Merged and tagged:** this commit is fast-forwarded onto `main` and tagged `v2.0` (annotated, local, not pushed). `v1.0` stays as the evaluation of the original five categories.
+- **Housekeeping:**
+  - `.claude/settings.local.json` is now gitignored (machine-local settings).
+  - `.claude/agents/thesis-qa.md`, the read-only QA agent used for the independent reviews in this log, is committed so the review process is reproducible.
+  - Section 7 of CLAUDE.md and AGENTS.md now records v2.0 as complete.
+
+**Why:** the reported figures must come from the tagged code.
+
+**Effect on thesis chapters:**
+- **Chapter 4:** the figures above are final for v2.0, including the scan-timing wording and the real-repository predictions.
+- **Chapter 5:** the saturation to "critical" on large real codebases is a limitation. Future work is calibration on larger projects, or features scaled by project size.
+
+**Freeze/handoff:** v2.0 is frozen. The remaining work is writing the thesis. Two items sit outside the code: the responsible-disclosure decision (2026-10-29 entry), and an optional held-out validation set. If that set is built, its size and labels are fixed before any scan, it is evaluated once, and it is reported separately from the McNemar test.

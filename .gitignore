@@ -53,3 +53,6 @@ data/labeled/*
 # Thesis evaluation output (python -m evaluation.thesis_run default) - local
 # evidence with absolute machine paths, regenerated on demand, not committed.
 evaluation_artifacts/
+
+# Machine-local Claude Code settings
+.claude/settings.local.json
