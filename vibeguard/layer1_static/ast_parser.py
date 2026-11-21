@@ -23,6 +23,7 @@ from javalang.tree import (
 )
 from tree_sitter import Node
 
+from vibeguard._display import escape_controls
 from vibeguard.layer1_static._java_unicode import translate_java_unicode_escapes
 from vibeguard.layer1_static._modern_java_preprocessor import preprocess
 from vibeguard.layer1_static._parsing_guards import (
@@ -183,7 +184,10 @@ def parse_file(
         syntax error) is returned as a value, never raised, so a single
         bad file can never abort a batch scan.
     """
-    resolved = path.resolve()
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        return _guard_failure(path.absolute(), ParsingGuardError(str(exc)))
 
     try:
         source = read_text_within_limit(resolved, max_bytes)
@@ -192,13 +196,16 @@ def parse_file(
     if not source.strip():
         return ParsedFile(path=resolved, status=ParseStatus.EMPTY_FILE)
 
-    return _parse_source(resolved, source, timeout_seconds)
+    try:
+        return _parse_source(resolved, source, timeout_seconds)
+    except RecursionError:
+        return _guard_failure(resolved, ParsingGuardError("source nesting exceeds analysis limit"))
 
 
 def _guard_failure(path: Path, exc: ParsingGuardError) -> ParsedFile:
     """Translate a ParsingGuardError into the right ParseStatus."""
     status = ParseStatus.FILE_TOO_LARGE if exc.too_large else ParseStatus.PARSE_FAILED
-    logger.warning("Rejecting %s: %s", path, exc)
+    logger.warning("Rejecting %s: %s", escape_controls(str(path)), escape_controls(str(exc)))
     return ParsedFile(path=path, status=status, error_message=str(exc))
 
 
@@ -214,13 +221,12 @@ def _parse_source(path: Path, source: str, timeout_seconds: float) -> ParsedFile
     for everything outside a rewritten construct's own declaration.
     """
     java_source = translate_java_unicode_escapes(source)
-    parseable_source = preprocess(java_source)
     try:
-        tree = run_with_timeout(
-            javalang.parse.parse, parseable_source, timeout_seconds=timeout_seconds
-        )
+        tree = run_with_timeout(_preprocess_and_parse, java_source, timeout_seconds=timeout_seconds)
     except TimeoutError:
-        logger.warning("Parse timed out after %.1fs: %s", timeout_seconds, path)
+        logger.warning(
+            "Parse timed out after %.1fs: %s", timeout_seconds, escape_controls(str(path))
+        )
         return ParsedFile(
             path=path,
             status=ParseStatus.PARSE_TIMEOUT,
@@ -228,14 +234,27 @@ def _parse_source(path: Path, source: str, timeout_seconds: float) -> ParsedFile
         )
     except javalang.parser.JavaSyntaxError as exc:
         message = _syntax_error_message(exc)
-        logger.info("javalang could not parse %s, trying Tree-sitter: %s", path, message)
+        logger.info(
+            "javalang could not parse %s, trying Tree-sitter: %s",
+            escape_controls(str(path)),
+            escape_controls(message),
+        )
         return _parse_source_with_tree_sitter(path, java_source, timeout_seconds, message)
     except Exception as exc:  # pragma: no cover - defensive: javalang internals are not fully typed
         message = str(exc)
-        logger.info("javalang errored on %s, trying Tree-sitter: %s", path, message)
+        logger.info(
+            "javalang errored on %s, trying Tree-sitter: %s",
+            escape_controls(str(path)),
+            escape_controls(message),
+        )
         return _parse_source_with_tree_sitter(path, java_source, timeout_seconds, message)
 
     return _build_parsed_file(path, tree)
+
+
+def _preprocess_and_parse(source: str) -> javalang.tree.CompilationUnit:
+    """Include preprocessing in the primary parser's soft time budget."""
+    return javalang.parse.parse(preprocess(source))
 
 
 def _parse_source_with_tree_sitter(
@@ -245,18 +264,30 @@ def _parse_source_with_tree_sitter(
     try:
         parsed = run_with_timeout(parse_java_source, source, timeout_seconds=timeout_seconds)
     except TimeoutError:
-        logger.warning("Tree-sitter parse timed out after %.1fs: %s", timeout_seconds, path)
+        logger.warning(
+            "Tree-sitter parse timed out after %.1fs: %s",
+            timeout_seconds,
+            escape_controls(str(path)),
+        )
         return ParsedFile(
             path=path,
             status=ParseStatus.PARSE_TIMEOUT,
             error_message=f"parse exceeded {timeout_seconds}s budget",
         )
     except Exception as exc:  # pragma: no cover - defensive: parser internals are external
-        logger.warning("Tree-sitter error parsing %s: %s", path, exc)
+        logger.warning(
+            "Tree-sitter error parsing %s: %s",
+            escape_controls(str(path)),
+            escape_controls(str(exc)),
+        )
         return ParsedFile(path=path, status=ParseStatus.PARSE_FAILED, error_message=str(exc))
 
     if parsed.tree.root_node.has_error:
-        logger.warning("Syntax error parsing %s: %s", path, javalang_error)
+        logger.warning(
+            "Syntax error parsing %s: %s",
+            escape_controls(str(path)),
+            escape_controls(javalang_error),
+        )
         return ParsedFile(path=path, status=ParseStatus.PARSE_FAILED, error_message=javalang_error)
 
     return _build_tree_sitter_parsed_file(path, parsed)
@@ -283,7 +314,9 @@ def _build_parsed_file(path: Path, tree: CompilationUnit) -> ParsedFile:
             parsed_classes.append(_build_class(node))
         else:
             logger.debug(
-                "Skipping unsupported top-level declaration %s in %s", type(node).__name__, path
+                "Skipping unsupported top-level declaration %s in %s",
+                type(node).__name__,
+                escape_controls(str(path)),
             )
 
     return ParsedFile(
@@ -439,6 +472,10 @@ def _tree_sitter_superclass(parsed: TreeSitterJavaFile, node: Node) -> str | Non
 
 def _tree_sitter_interfaces(parsed: TreeSitterJavaFile, node: Node) -> tuple[str, ...]:
     interfaces = ts_child_by_field(node, "interfaces")
+    if interfaces is None and node.type == "interface_declaration":
+        interfaces = next(
+            (child for child in node.named_children if child.type == "extends_interfaces"), None
+        )
     if interfaces is None:
         return ()
     type_list = next(
@@ -449,7 +486,7 @@ def _tree_sitter_interfaces(parsed: TreeSitterJavaFile, node: Node) -> tuple[str
         return tuple(
             ts_node_text(parsed.source, child)
             for child in type_list.named_children
-            if child.type.endswith("identifier")
+            if child.type.endswith("identifier") or child.type == "generic_type"
         )
     return tuple(
         ts_node_text(parsed.source, child)

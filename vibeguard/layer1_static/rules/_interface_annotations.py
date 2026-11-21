@@ -78,19 +78,30 @@ immediately-enclosing type. Widened again scanning Netflix/genie
 (IMPLEMENTATION_LOG.md 2026-10-22): a Retrofit client interface has no
 type-level marker annotation at all, so it's recognized structurally
 instead - any method with both an endpoint-style annotation and a
-``retrofit2.Call<T>`` return type taints its enclosing type the same
-way a ``@FeignClient``/``@RegisterRestClient`` marker does.
+``retrofit2.Call<T>`` return type identifies its enclosing interface in the
+same way as a ``@FeignClient``/``@RegisterRestClient`` marker. v2.2 requires
+Retrofit type/annotation import evidence and resolves client ancestry using
+package-qualified identities; ambiguous or missing declarations remain candidates.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import TypeAlias
 
 import javalang
 
-from vibeguard.layer1_static.ast_parser import ParsedClass, ParsedFile, ParsedMethod
-from vibeguard.layer1_static.rules._endpoint_annotations import ENDPOINT_ANNOTATIONS, simple_name
+from vibeguard.layer1_static._tree_sitter_java import walk
+from vibeguard.layer1_static.ast_parser import (
+    ParsedClass,
+    ParsedFile,
+    ParsedMethod,
+    _tree_sitter_interfaces,
+    _tree_sitter_superclass,
+    _type_name,
+)
+from vibeguard.layer1_static.rules._endpoint_annotations import simple_name
 
 InterfaceMethodAnnotations = Mapping[tuple[str, str], tuple[str, ...]]
 InterfaceParameterAnnotations = Mapping[tuple[str, str, int], tuple[str, ...]]
@@ -129,20 +140,44 @@ EMPTY_HTTP_CLIENT_TYPE_NAMES: frozenset[str] = frozenset()
 # return type is always retrofit2.Call<T> - confirmed directly against
 # every HTTP-annotated method across all 5 of genie-client's API
 # interfaces, without exception.
-_RETROFIT_CLIENT_RETURN_TYPE = "Call"
+_RETROFIT_HTTP_ANNOTATIONS = frozenset(
+    {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "HTTP"}
+)
 
 
-def _is_retrofit_client_method(method: ParsedMethod) -> bool:
-    """Whether a method's own shape looks like a Retrofit client call.
+def _matches_imported_type(name: str, qualified: str, parsed_file: ParsedFile) -> bool:
+    """Require a qualified name or an unambiguous matching import."""
+    if name == qualified:
+        return True
+    if name != simple_name(qualified):
+        return False
+    imports = {item for item in explicit_type_imports(parsed_file) if simple_name(item) == name}
+    if imports:
+        return imports == {qualified}
+    if parsed_file.tree is not None:
+        wildcards = {
+            item.path for item in parsed_file.tree.imports if item.wildcard and not item.static
+        }
+    else:
+        wildcards = {
+            item[:-2]
+            for item in parsed_file.imports
+            if item.endswith(".*") and not item.startswith("static ")
+        }
+    return wildcards == {qualified.rsplit(".", 1)[0]}
 
-    Requires *both* an endpoint-style annotation and the ``Call``
-    return type, not either alone, so an unrelated method that happens
-    to return some other, unrelated type also named ``Call`` would
-    still need an HTTP-verb annotation too for this to misfire - not a
-    realistic coincidence.
-    """
-    return simple_name(method.return_type) == _RETROFIT_CLIENT_RETURN_TYPE and any(
-        simple_name(a) in ENDPOINT_ANNOTATIONS for a in method.annotations
+
+def _is_retrofit_client_method(method: ParsedMethod, parsed_file: ParsedFile) -> bool:
+    """Require Retrofit's Call type and HTTP annotation on both parser paths."""
+    return_type = method.return_type.split("<", 1)[0].strip()
+    if not _matches_imported_type(return_type, "retrofit2.Call", parsed_file):
+        return False
+    return any(
+        simple_name(annotation) in _RETROFIT_HTTP_ANNOTATIONS
+        and _matches_imported_type(
+            annotation, f"retrofit2.http.{simple_name(annotation)}", parsed_file
+        )
+        for annotation in method.annotations
     )
 
 
@@ -471,77 +506,224 @@ def build_implementors_index(parsed_files: Iterable[ParsedFile]) -> Mapping[str,
     return {name: tuple(types) for name, types in implementors.items()}
 
 
-def build_http_client_type_names(parsed_files: Iterable[ParsedFile]) -> frozenset[str]:
-    """Project-wide set of type names that are never a real inbound endpoint.
+@dataclass(frozen=True)
+class _ClientDeclaration:
+    """One uniquely qualified source declaration used for client ancestry."""
 
-    A type directly annotated ``@FeignClient``/``@RegisterRestClient`` is
-    already excluded by ``cwe_284.py``'s own direct per-file check - but
-    that check only ever looks at the type where an unprotected method is
-    *textually declared*. Found by scanning adorsys/xs2a-adapter (a real
-    PSD2/NextGenPSD2 banking middleware, added to ``.qa-repos/`` for this
-    exact kind of real-world validation): a Feign client is frequently
-    split across two types, not one - an empty ``@FeignClient`` marker
-    interface (``AccountInformationClient``) that declares no methods of
-    its own, extending a separate, unannotated base interface
-    (``AccountApi``) that declares the actual ``@RequestMapping``-style
-    methods Feign reads to build its outbound call shape. Every method
-    VibeGuard's rules see is declared on that unannotated base interface,
-    so the existing direct check - which only inspects the *method's own*
-    enclosing type - never fires, and 21 real CWE-284/CWE-20 findings on a
-    legitimate outbound client contract survived as false positives.
+    parsed_file: ParsedFile
+    declaration: ParsedClass
 
-    This widens the same way ``build_implementors_index`` does, just in
-    the opposite direction: starting from every marker-annotated *or*
-    structurally-Retrofit-shaped type found anywhere in the scan (see
-    ``_is_retrofit_client_method`` for the latter), walk *its own*
-    ancestor closure (see ``_resolve_transitive_interfaces``) and
-    record every ancestor name too, not just the tainted type's own
-    name. A base interface reached this way is exactly as safe to
-    treat as "never a real endpoint" as
-    the marker type itself - nothing in a scan where its only recorded
-    ancestor-closure membership comes from a declared Feign/REST-client
-    contract gives any evidence it's also deployed as an inbound
-    ``@RestController``/JAX-RS resource; if it genuinely is also used
-    that way elsewhere, a concrete, non-interface implementor of it would
-    independently flag its own identical finding via the ordinary
-    per-method check, which this index does nothing to suppress.
 
-    Args:
-        parsed_files: Every successfully-parsed Java file from one scan.
+def explicit_type_imports(parsed_file: ParsedFile) -> tuple[str, ...]:
+    """Return single-type imports, excluding wildcard and static imports.
 
-    Returns:
-        The set of type names - the marker types themselves, plus every
-        type in their resolved ancestor closure - that
-        ``cwe_284.detect_in_java``/``cwe_20.detect_in_java`` should never
-        treat as an inbound endpoint, regardless of what endpoint-style
-        annotations its methods carry. Subject to the same ambiguous-
-        simple-type-name exclusion as every other index in this module:
-        an ambiguous name cannot be walked past, or recorded as tainted,
-        without risking suppressing an unrelated same-named type's
-        genuine finding.
+    The flattened javalang import summary omits its wildcard flag, so use
+    the retained AST to avoid mistaking a package import for a type import.
     """
-    ambiguous_type_names, materialized = _collect_ambiguous_type_names(parsed_files)
-    hierarchy = build_interface_hierarchy_index(materialized)
-    tainted: set[str] = set()
-    for parsed_file in materialized:
-        for parsed_class in parsed_file.classes:
-            if parsed_class.name in ambiguous_type_names:
+    if parsed_file.tree is not None:
+        return tuple(
+            item.path for item in parsed_file.tree.imports if not item.wildcard and not item.static
+        )
+    return tuple(
+        name
+        for name in parsed_file.imports
+        if not name.endswith(".*") and not name.startswith("static ")
+    )
+
+
+def _qualified_name(parsed_file: ParsedFile, name: str) -> str:
+    return f"{parsed_file.package}.{name}" if parsed_file.package else name
+
+
+def _client_declarations(parsed_files: Iterable[ParsedFile]) -> dict[str, _ClientDeclaration]:
+    """Keep only declarations whose package-qualified identity is unambiguous."""
+    declarations: dict[str, _ClientDeclaration] = {}
+    duplicates: set[str] = set()
+    for parsed_file in parsed_files:
+        for declaration in parsed_file.classes:
+            name = _qualified_name(parsed_file, declaration.name)
+            previous = declarations.get(name)
+            if previous is not None and (previous.parsed_file.path, previous.declaration.line) != (
+                parsed_file.path,
+                declaration.line,
+            ):
+                duplicates.add(name)
+            declarations[name] = _ClientDeclaration(parsed_file, declaration)
+    return {name: item for name, item in declarations.items() if name not in duplicates}
+
+
+def _resolve_client_reference(
+    name: str, parsed_file: ParsedFile, declarations: Mapping[str, _ClientDeclaration]
+) -> str | None:
+    """Resolve explicit qualification/imports or the source package; never guess."""
+    name = name.split("<", 1)[0].strip()
+    if "." in name:
+        return name if name in declarations else None
+    imported = {item for item in explicit_type_imports(parsed_file) if simple_name(item) == name}
+    if imported:
+        candidate = next(iter(imported)) if len(imported) == 1 else None
+    else:
+        candidate = _qualified_name(parsed_file, name)
+    return candidate if candidate in declarations else None
+
+
+def _type_declarations(
+    tree: javalang.tree.CompilationUnit,
+) -> Iterable[tuple[javalang.tree.TypeDeclaration, bool]]:
+    """Walk context iteratively so deep expressions cannot abort a whole scan."""
+    stack: list[tuple[object, bool]] = [(tree, False)]
+    while stack:
+        node, nested = stack.pop()
+        if isinstance(node, list | tuple):
+            stack.extend((child, nested) for child in node)
+        elif isinstance(node, javalang.ast.Node):
+            is_type = isinstance(node, javalang.tree.TypeDeclaration)
+            if is_type:
+                yield node, nested
+            stack.extend((child, nested or is_type) for child in node.children)
+
+
+def _potential_inbound_references(parsed_file: ParsedFile) -> tuple[str, ...]:
+    """Include nested concrete types and unresolved nested-interface ancestry."""
+    references: list[str] = []
+    if parsed_file.tree is not None:
+        for node, nested in _type_declarations(parsed_file.tree):
+            if isinstance(node, javalang.tree.InterfaceDeclaration) and not nested:
                 continue
-            is_marked_client_type = any(
-                simple_name(a) in _HTTP_CLIENT_TYPE_ANNOTATIONS for a in parsed_class.annotations
+            extends = getattr(node, "extends", None)
+            parents = list(extends if isinstance(extends, list) else [extends] if extends else [])
+            parents.extend(getattr(node, "implements", None) or [])
+            references.extend(_type_name(parent) for parent in parents)
+    elif parsed_file.tree_sitter is not None:
+        parsed = parsed_file.tree_sitter
+        for node in walk(parsed.tree.root_node):
+            if node.type not in {
+                "class_declaration",
+                "record_declaration",
+                "enum_declaration",
+                "interface_declaration",
+            }:
+                continue
+            if (
+                node.type == "interface_declaration"
+                and node.parent is not None
+                and node.parent.type == "program"
+            ):
+                continue
+            references.extend(_tree_sitter_interfaces(parsed, node))
+            superclass = _tree_sitter_superclass(parsed, node)
+            if superclass is not None:
+                references.append(superclass)
+    return tuple(references)
+
+
+def _potential_inbound_ancestors(
+    parsed_files: Iterable[ParsedFile], declarations: Mapping[str, _ClientDeclaration]
+) -> set[str]:
+    """Keep shared contracts when concrete implementation coverage is uncertain."""
+    frontier = [
+        (parsed_file, name)
+        for parsed_file in parsed_files
+        for name in _potential_inbound_references(parsed_file)
+    ]
+    protected: set[str] = set()
+    by_simple_name: dict[str, set[str]] = {}
+    for name, item in declarations.items():
+        by_simple_name.setdefault(item.declaration.name, set()).add(name)
+    for _ in range(_MAX_INTERFACE_HIERARCHY_DEPTH + 1):
+        following: list[tuple[ParsedFile, str]] = []
+        for parsed_file, reference in frontier:
+            resolved = _resolve_client_reference(reference, parsed_file, declarations)
+            candidates = (
+                {resolved}
+                if resolved is not None
+                else by_simple_name.get(simple_name(reference.split("<", 1)[0]), set())
             )
-            if not is_marked_client_type and not any(
-                _is_retrofit_client_method(m) for m in parsed_class.methods
-            ):
-                continue
-            tainted.add(parsed_class.name)
-            for ancestor_name in _resolve_transitive_interfaces(
-                _direct_ancestors(parsed_class), hierarchy
-            ):
-                if ancestor_name in ambiguous_type_names:
+            for candidate in candidates:
+                if candidate in protected:
                     continue
-                tainted.add(ancestor_name)
-    return frozenset(tainted)
+                protected.add(candidate)
+                item = declarations[candidate]
+                following.extend(
+                    (item.parsed_file, parent) for parent in _direct_ancestors(item.declaration)
+                )
+        frontier = following
+        if not frontier:
+            break
+    # An incomplete ancestry walk cannot establish that a contract is client-only.
+    return set(declarations) if frontier else protected
+
+
+def build_http_client_type_names(parsed_files: Iterable[ParsedFile]) -> frozenset[str]:
+    """Index client interfaces and their resolved ancestors without name collisions.
+
+    Resolve inheritance using qualification, explicit imports and package scope.
+    Keep simple keys only when globally unambiguous, preserving the existing
+    caller contract; colliding simple names require a qualified key. Duplicate
+    qualified declarations, missing types and wildcard-only references remain
+    unresolved. Contracts potentially shared with concrete implementations remain
+    candidates; this avoids relying on a separate annotation index to resolve
+    every inherited method. Concrete inbound implementors are never marked as clients.
+    """
+    ambiguous_names, materialized = _collect_ambiguous_type_names(parsed_files)
+    declarations = _client_declarations(materialized)
+    inbound_ancestors = _potential_inbound_ancestors(materialized, declarations)
+    frontier = [
+        name
+        for name, item in declarations.items()
+        if item.declaration.is_interface
+        and (
+            any(
+                simple_name(a) in _HTTP_CLIENT_TYPE_ANNOTATIONS
+                for a in item.declaration.annotations
+            )
+            or any(
+                _is_retrofit_client_method(m, item.parsed_file) for m in item.declaration.methods
+            )
+        )
+    ]
+    visited: set[str] = set()
+    for _ in range(_MAX_INTERFACE_HIERARCHY_DEPTH + 1):
+        following: list[str] = []
+        for name in frontier:
+            if name in visited:
+                continue
+            item = declarations[name]
+            if not item.declaration.is_interface:
+                continue
+            visited.add(name)
+            following.extend(
+                resolved
+                for ancestor in item.declaration.interfaces
+                if (resolved := _resolve_client_reference(ancestor, item.parsed_file, declarations))
+                is not None
+            )
+        frontier = following
+        if not frontier:
+            break
+    return frozenset(
+        (
+            name
+            if declarations[name].declaration.name in ambiguous_names
+            else declarations[name].declaration.name
+        )
+        for name in visited - inbound_ancestors
+    )
+
+
+def http_client_types_in_file(
+    parsed_file: ParsedFile, type_names: frozenset[str]
+) -> frozenset[str]:
+    """Translate qualified client keys only in the file declaring that interface."""
+    return frozenset(
+        declaration.name
+        for declaration in parsed_file.classes
+        if declaration.is_interface
+        and (
+            declaration.name in type_names
+            or _qualified_name(parsed_file, declaration.name) in type_names
+        )
+    )
 
 
 def _resolve_transitive_interfaces(

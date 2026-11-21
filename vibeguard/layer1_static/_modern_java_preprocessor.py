@@ -181,7 +181,9 @@ _ARRAY_CONSTRUCTOR_REFERENCE = re.compile(r"([A-Za-z_][\w.]*(?:<[^<>]*>)?)((?:\[
 _ARRAY_CTOR_LAMBDA_PARAM = "__vibeguardArrayLength"
 
 _SEALED_MODIFIER_PATTERN = re.compile(r"\b(?:non-sealed|sealed)\s+")
-_PERMITS_CLAUSE_PATTERN = re.compile(r"\s+permits\s+[^{]+(?=\{)")
+_PERMITS_CLAUSE_PATTERN = re.compile(
+    r"\bpermits\s+[A-Za-z_$][\w.$]*(?:\s*,\s*[A-Za-z_$][\w.$]*)*\s*(?=\{)"
+)
 _PATTERN_INSTANCEOF_PATTERN = re.compile(
     r"(instanceof)\s+(?:final\s+)?([A-Za-z_][\w.]*(?:<[^>]*>)?(?:\[\])*)\s+[A-Za-z_]\w*"
     r"(?=\s*(?:[)&|;,?:{]|$))"
@@ -651,7 +653,23 @@ def desugar_text_blocks(source: str) -> str:
     ``desugar_simple_records`` already uses, so nothing after a
     rewritten text block has its reported line number shifted.
     """
-    return _TEXT_BLOCK_PATTERN.sub(_rewrite_text_block, source)
+    pieces: list[str] = []
+    scratch = list(source)
+    index = last_end = 0
+    while index < len(source):
+        if source.startswith("//", index):
+            index = _blank_until_line_end(scratch, source, index)
+        elif source.startswith("/*", index):
+            index = _blank_until_block_comment_end(scratch, source, index)
+        elif match := _TEXT_BLOCK_PATTERN.match(source, index):
+            pieces.extend((source[last_end:index], _rewrite_text_block(match)))
+            index = last_end = match.end()
+        elif source[index] in ('"', "'"):
+            index = _blank_until_quoted_literal_end(scratch, source, index, source[index])
+        else:
+            index += 1
+    pieces.append(source[last_end:])
+    return "".join(pieces)
 
 
 def _rewrite_text_block(match: re.Match[str]) -> str:

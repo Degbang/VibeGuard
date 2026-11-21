@@ -39,9 +39,10 @@ _ADVICE_BY_CWE: dict[str, str] = {
         "for passwords)."
     ),
     "CWE-20": (
-        "Add @Valid to each listed request body parameter so its Bean Validation "
-        "constraints run, and give the body's fields constraints such as @NotBlank, "
-        "@Email or @Positive."
+        "Check each listed request body's validation requirements. For DTOs with Bean "
+        "Validation constraints, add @Valid and field constraints such as @NotBlank, "
+        "@Email or @Positive. Library/JSON types need explicit schema, element or "
+        "business-rule validation; @Valid alone does not create constraints."
     ),
     "CWE-89": (
         "Never build SQL text from values: use parameterised queries, with ? or :name "

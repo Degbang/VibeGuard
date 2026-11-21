@@ -30,6 +30,7 @@ from rich.console import Console
 from rich.table import Table
 
 import process_supervisor
+from vibeguard._display import escape_controls, literal_text
 from vibeguard.layer1_static._parsing_guards import ParseStatus
 from vibeguard.layer1_static.ast_parser import (
     DEFAULT_MAX_FILE_BYTES,
@@ -82,22 +83,27 @@ def main(argv: list[str] | None = None) -> int:
         is deliberately added.
     """
     args = _parse_args(argv)
-    resolved = args.path.resolve()
+    try:
+        resolved = args.path.resolve()
+    except (OSError, RuntimeError) as exc:
+        print(escape_controls(f"Cannot resolve scan path: {exc}"), file=sys.stderr)
+        return 1
 
     if resolved.is_file():
         result = _scan_single_file(resolved, args.max_bytes, args.timeout)
     elif resolved.is_dir():
         result = scan_directory(resolved, max_bytes=args.max_bytes, timeout_seconds=args.timeout)
     else:
-        print(f"{args.path} is not a file or directory", file=sys.stderr)
+        print(escape_controls(f"{args.path} is not a file or directory"), file=sys.stderr)
         return 1
 
-    if not result.java_files and not result.config_files:
-        print(f"No .java/config files found under {args.path}", file=sys.stderr)
+    if not result.java_files and not result.config_files and not result.rejected_paths:
+        print(escape_controls(f"No .java/config files found under {args.path}"), file=sys.stderr)
         return 1
 
+    failures: list[RejectedPath] = []
     try:
-        findings = _run_rules(result)
+        findings = _run_rules(result, failures)
     except RecursionError:
         # A pathologically deep expression (thousands of chained "+" terms)
         # exceeds javalang's recursive tree walk. Fail closed with a
@@ -108,13 +114,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         scored_findings = _score_findings(findings)
     except ValueError as exc:
-        print(f"Scoring failed: {exc}", file=sys.stderr)
+        print(escape_controls(f"Scoring failed: {exc}"), file=sys.stderr)
+        return 1
+    if not result.complete or failures:
+        _print_incomplete_scan(result, scored_findings, failures)
         return 1
     try:
         model = load_trusted_model_contract(args.model_contract.resolve())
         final_report = build_project_risk_report(resolved, model, scored_findings)
     except Exception as exc:
-        print(f"ML/reporting failed: {exc}", file=sys.stderr)
+        print(escape_controls(f"ML/reporting failed: {exc}"), file=sys.stderr)
         return 1
 
     if result.java_files:
@@ -132,7 +141,9 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if java_ok and config_ok and not result.rejected_paths and not scored_findings else 1
 
 
-def _run_rules(result: ScanResult) -> tuple[Finding, ...]:
+def _run_rules(
+    result: ScanResult, failures: list[RejectedPath] | None = None
+) -> tuple[Finding, ...]:
     """Run every implemented CWE rule against a scan's successfully-parsed files.
 
     Every CWE rule module implemented so far runs here; more get added
@@ -147,27 +158,38 @@ def _run_rules(result: ScanResult) -> tuple[Finding, ...]:
     http_client_type_names = build_http_client_type_names(ok_java_files)
     findings: list[Finding] = []
     for java_file in ok_java_files:
-        findings.extend(cwe_798.detect_in_java(java_file))
-        findings.extend(
-            cwe_284.detect_in_java(
-                java_file, interface_annotations, interface_hierarchy, http_client_type_names
+        file_findings: list[Finding] = []
+        try:
+            file_findings.extend(cwe_798.detect_in_java(java_file))
+            file_findings.extend(
+                cwe_284.detect_in_java(
+                    java_file, interface_annotations, interface_hierarchy, http_client_type_names
+                )
             )
-        )
-        findings.extend(cwe_287.detect_in_java(java_file))
-        findings.extend(cwe_89.detect_in_java(java_file))
-        findings.extend(
-            cwe_20.detect_in_java(
-                java_file,
-                interface_annotations,
-                interface_parameter_annotations,
-                interface_hierarchy,
-                http_client_type_names,
+            file_findings.extend(cwe_287.detect_in_java(java_file))
+            file_findings.extend(cwe_89.detect_in_java(java_file))
+            file_findings.extend(
+                cwe_20.detect_in_java(
+                    java_file,
+                    interface_annotations,
+                    interface_parameter_annotations,
+                    interface_hierarchy,
+                    http_client_type_names,
+                )
             )
-        )
+        except (RecursionError, ValueError) as exc:
+            if failures is None:
+                raise
+            failures.append(RejectedPath(java_file.path, f"rule evaluation failed: {exc}"))
+            continue
+        findings.extend(file_findings)
     for config_file in result.config_files:
         if config_file.status != ParseStatus.OK:
             continue
         findings.extend(cwe_798.detect_in_config(config_file))
+    if failures:
+        failed_paths = {failure.path for failure in failures}
+        ok_java_files = tuple(item for item in ok_java_files if item.path not in failed_paths)
     deduplicated_findings = cwe_284.deduplicate_interface_implementation_findings(
         tuple(findings), ok_java_files
     )
@@ -175,6 +197,21 @@ def _run_rules(result: ScanResult) -> tuple[Finding, ...]:
         deduplicated_findings, ok_java_files
     )
     return cwe_284.apply_hand_rolled_guard_context(findings_with_centralized_context, ok_java_files)
+
+
+def _print_incomplete_scan(
+    result: ScanResult, findings: tuple[ScoredFinding, ...], failures: list[RejectedPath]
+) -> None:
+    """Retain available findings without issuing a project risk prediction."""
+    if result.java_files:
+        _print_java_report(result.java_files)
+    if result.config_files:
+        _print_config_report(result.config_files)
+    if result.rejected_paths or failures:
+        _print_rejected_report((*result.rejected_paths, *failures))
+    if findings:
+        _print_scored_findings_report(findings)
+    print("Assessment incomplete: project risk could not be assessed. Review failed inputs.")
 
 
 def _score_findings(findings: tuple[Finding, ...]) -> tuple[ScoredFinding, ...]:
@@ -282,7 +319,10 @@ def _print_java_report(results: tuple[ParsedFile, ...]) -> None:
     for result in results:
         class_names = ", ".join(cls.name for cls in result.classes) or "-"
         table.add_row(
-            str(result.path), result.status.value, class_names, _summarize(result.error_message)
+            literal_text(str(result.path)),
+            result.status.value,
+            literal_text(class_names),
+            literal_text(_summarize(result.error_message)),
         )
 
     console.print(table)
@@ -301,10 +341,10 @@ def _print_config_report(results: tuple[ParsedConfigFile, ...]) -> None:
 
     for result in results:
         table.add_row(
-            str(result.path),
+            literal_text(str(result.path)),
             result.status.value,
             str(len(result.entries)),
-            _summarize(result.error_message),
+            literal_text(_summarize(result.error_message)),
         )
 
     console.print(table)
@@ -320,12 +360,12 @@ def _print_rejected_report(rejected: tuple[RejectedPath, ...]) -> None:
     different, security-relevant kind of outcome from a parse failure.
     """
     console = Console()
-    table = Table(title="VibeGuard Layer 1 - Rejected Paths (not scanned)")
+    table = Table(title="VibeGuard - Rejected Paths / Analysis Failures")
     table.add_column("File")
     table.add_column("Reason")
 
     for entry in rejected:
-        table.add_row(str(entry.path), entry.reason)
+        table.add_row(literal_text(str(entry.path)), literal_text(entry.reason))
 
     console.print(table)
 
@@ -345,13 +385,13 @@ def _print_scored_findings_report(findings: tuple[ScoredFinding, ...]) -> None:
     for scored in findings:
         feature = scored.feature
         table.add_row(
-            str(feature.file_path),
+            literal_text(str(feature.file_path)),
             feature.cwe_id,
             str(feature.line) if feature.line is not None else "-",
             str(scored.score),
             scored.severity.value,
-            feature.identifier,
-            feature.message,
+            literal_text(feature.identifier),
+            literal_text(feature.message),
         )
 
     console.print(table)

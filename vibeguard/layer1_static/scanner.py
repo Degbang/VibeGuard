@@ -27,10 +27,12 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from vibeguard._display import escape_controls
 from vibeguard.layer1_static.ast_parser import (
     DEFAULT_MAX_FILE_BYTES,
     DEFAULT_PARSE_TIMEOUT_SECONDS,
     ParsedFile,
+    ParseStatus,
     parse_file,
 )
 from vibeguard.layer1_static.config_parser import (
@@ -105,6 +107,16 @@ class ScanResult:
     config_files: tuple[ParsedConfigFile, ...]
     rejected_paths: tuple[RejectedPath, ...]
 
+    @property
+    def complete(self) -> bool:
+        """Whether every discovered input parsed successfully without rejected paths."""
+        files: tuple[ParsedFile | ParsedConfigFile, ...] = (*self.java_files, *self.config_files)
+        return (
+            bool(files)
+            and not self.rejected_paths
+            and all(item.status == ParseStatus.OK for item in files)
+        )
+
 
 def scan_directory(
     root: Path,
@@ -143,7 +155,7 @@ def scan_directory(
     config_results: list[ParsedConfigFile] = []
     rejected: list[RejectedPath] = []
 
-    for candidate in _discover_candidate_files(resolved_root):
+    for candidate in _discover_candidate_files(resolved_root, rejected):
         rejection = _containment_rejection(candidate, resolved_root)
         if rejection is not None:
             rejected.append(rejection)
@@ -165,62 +177,36 @@ def scan_directory(
     )
 
 
-def _discover_candidate_files(resolved_root: Path) -> list[Path]:
-    """Walk ``resolved_root`` without following symlinked directories.
-
-    ``os.walk``'s default ``followlinks=False`` means a symlinked
-    subdirectory is listed but never descended into - this rules out
-    symlink-cycle infinite recursion and directory-level escapes at the
-    traversal level itself. A file-level symlink (a file *named* like a
-    ``.java`` file that itself points outside root) can still appear
-    here; that's what ``_containment_rejection`` guards against, as
-    defense in depth.
-
-    Directories in ``_EXCLUDED_DIR_NAMES`` are skipped unconditionally
-    (case-insensitively): build output/IDE metadata (``.git``,
-    ``target``/``build``) is skipped for correctness, since a compiled
-    repo's build output often contains verbatim *copies* of source
-    config files (Maven copies ``src/main/resources/*.properties`` into
-    ``target/classes/``) that would otherwise be scanned as separate,
-    duplicate findings.
-
-    Test source roots (``test``/``tests``) are skipped too, but only
-    when found in a conventional location - see ``_is_conventional_test_root``.
-    Test fixtures routinely contain intentionally fake secrets (e.g.
-    `"hunter2"` in a test setup), which would otherwise inflate finding
-    counts and distort evaluation precision/recall against real
-    repositories; scoping the exclusion to conventional roots keeps
-    that benefit without silently dropping a production package that
-    happens to be named ``test`` anywhere else in the tree (e.g.
-    ``com.example.test``) - a real false-exclusion found via targeted
-    testing, not a hypothetical one.
-
-    Config-file discovery is intentionally narrower than "any
-    .properties/.yml/.yaml file": only conventional application config
-    filenames (``application*``, ``bootstrap*``,
-    ``microprofile-config*``) feed the config-scanning path. Arbitrary
-    YAML/properties resources like OpenAPI specs and i18n bundles are
-    real repository content but not application config, and scanning
-    them as though they were can create blocking CWE-798 false
-    positives.
-    """
+def _discover_candidate_files(
+    resolved_root: Path, rejected: list[RejectedPath] | None = None
+) -> list[Path]:
+    """Walk iteratively, recording unreadable or excessively deep subtrees."""
+    if rejected is None:
+        rejected = []
     matches: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
-        dirpath_obj = Path(dirpath)
-        dirnames[:] = [
-            d
-            for d in dirnames
-            if d.lower() not in _EXCLUDED_DIR_NAMES
-            and not _is_conventional_test_root(dirpath_obj, d, resolved_root)
-        ]
-        for filename in filenames:
-            candidate = dirpath_obj / filename
-            if candidate.suffix.lower() == _JAVA_SUFFIX:
-                matches.append(candidate)
-            elif candidate.suffix.lower() in CONFIG_FILE_SUFFIXES and is_conventional_config_path(
-                candidate
-            ):
-                matches.append(candidate)
+    pending = [(resolved_root, 0)]
+    while pending:
+        directory, depth = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    candidate = Path(entry.path)
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name.lower() in _EXCLUDED_DIR_NAMES or _is_conventional_test_root(
+                            directory, entry.name, resolved_root
+                        ):
+                            continue
+                        if depth >= 256:
+                            rejected.append(RejectedPath(candidate, "directory depth exceeds 256"))
+                        else:
+                            pending.append((candidate, depth + 1))
+                    elif candidate.suffix.lower() == _JAVA_SUFFIX or (
+                        candidate.suffix.lower() in CONFIG_FILE_SUFFIXES
+                        and is_conventional_config_path(candidate)
+                    ):
+                        matches.append(candidate)
+        except OSError as exc:
+            rejected.append(RejectedPath(directory, f"cannot enumerate directory: {exc}"))
     return sorted(matches)
 
 
@@ -245,8 +231,12 @@ def _containment_rejection(candidate: Path, resolved_root: Path) -> RejectedPath
     """Return a RejectedPath if ``candidate`` resolves outside ``resolved_root``."""
     try:
         resolved_candidate = candidate.resolve()
-    except OSError as exc:
-        logger.warning("Rejecting %s: cannot resolve: %s", candidate, exc)
+    except (OSError, RuntimeError) as exc:
+        logger.warning(
+            "Rejecting %s: cannot resolve: %s",
+            escape_controls(str(candidate)),
+            escape_controls(str(exc)),
+        )
         return RejectedPath(path=candidate, reason=f"cannot resolve path: {exc}")
 
     if resolved_candidate.is_relative_to(resolved_root):
@@ -254,9 +244,9 @@ def _containment_rejection(candidate: Path, resolved_root: Path) -> RejectedPath
 
     logger.warning(
         "Rejecting %s: resolves to %s, outside scan root %s (possible symlink escape)",
-        candidate,
-        resolved_candidate,
-        resolved_root,
+        escape_controls(str(candidate)),
+        escape_controls(str(resolved_candidate)),
+        escape_controls(str(resolved_root)),
     )
     return RejectedPath(
         path=candidate,

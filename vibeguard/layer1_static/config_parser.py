@@ -18,9 +18,11 @@ import string
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from unicodedata import category
 
 import yaml
 
+from vibeguard._display import escape_controls
 from vibeguard.layer1_static._parsing_guards import (
     ParseStatus,
     ParsingGuardError,
@@ -126,10 +128,13 @@ def parse_config_file(
         happened; every failure mode is a value, never an exception, so
         one bad config file can never abort a batch scan.
     """
-    resolved = path.resolve()
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        return _guard_failure(path.absolute(), ParsingGuardError(str(exc)))
     file_format = _detect_format(resolved)
     if file_format is None:
-        logger.debug("Unsupported config format, skipping: %s", resolved)
+        logger.debug("Unsupported config format, skipping: %s", escape_controls(str(resolved)))
         return ParsedConfigFile(path=resolved, status=ParseStatus.UNSUPPORTED_FORMAT)
 
     try:
@@ -141,7 +146,15 @@ def parse_config_file(
         return ParsedConfigFile(path=resolved, status=ParseStatus.EMPTY_FILE, format=file_format)
 
     if file_format is ConfigFileFormat.PROPERTIES:
-        entries = _parse_properties(text)
+        try:
+            entries = _validate_entries(_parse_properties(text))
+        except ValueError as exc:
+            return ParsedConfigFile(
+                path=resolved,
+                status=ParseStatus.PARSE_FAILED,
+                format=file_format,
+                error_message=str(exc),
+            )
         return ParsedConfigFile(
             path=resolved, status=ParseStatus.OK, format=file_format, entries=entries
         )
@@ -149,10 +162,18 @@ def parse_config_file(
     return _parse_yaml_file(resolved, text, timeout_seconds)
 
 
+def _validate_entries(entries: tuple[ConfigEntry, ...]) -> tuple[ConfigEntry, ...]:
+    """Reject invisible/control key characters before they reach scoring."""
+    for entry in entries:
+        if any(category(char).startswith("C") for char in entry.key):
+            raise ValueError(f"config key contains a control/format character at line {entry.line}")
+    return entries
+
+
 def _guard_failure(path: Path, exc: ParsingGuardError) -> ParsedConfigFile:
     """Translate a ParsingGuardError into the right ParseStatus."""
     status = ParseStatus.FILE_TOO_LARGE if exc.too_large else ParseStatus.PARSE_FAILED
-    logger.warning("Rejecting %s: %s", path, exc)
+    logger.warning("Rejecting %s: %s", escape_controls(str(path)), escape_controls(str(exc)))
     return ParsedConfigFile(path=path, status=status, error_message=str(exc))
 
 
@@ -171,7 +192,9 @@ def _parse_yaml_file(path: Path, text: str, timeout_seconds: float) -> ParsedCon
     try:
         entries = run_with_timeout(_flatten_yaml_text, text, timeout_seconds=timeout_seconds)
     except TimeoutError:
-        logger.warning("Parse timed out after %.1fs: %s", timeout_seconds, path)
+        logger.warning(
+            "Parse timed out after %.1fs: %s", timeout_seconds, escape_controls(str(path))
+        )
         return ParsedConfigFile(
             path=path,
             status=ParseStatus.PARSE_TIMEOUT,
@@ -179,7 +202,9 @@ def _parse_yaml_file(path: Path, text: str, timeout_seconds: float) -> ParsedCon
             error_message=f"parse exceeded {timeout_seconds}s budget",
         )
     except yaml.YAMLError as exc:
-        logger.warning("YAML error parsing %s: %s", path, exc)
+        logger.warning(
+            "YAML error parsing %s: %s", escape_controls(str(path)), escape_controls(str(exc))
+        )
         return ParsedConfigFile(
             path=path,
             status=ParseStatus.PARSE_FAILED,
@@ -195,7 +220,9 @@ def _parse_yaml_file(path: Path, text: str, timeout_seconds: float) -> ParsedCon
         # ast_parser._parse_source has a catch-all: a third-party parser's
         # failure modes aren't fully enumerable, and a single bad config file
         # must never abort a batch scan.
-        logger.warning("Unexpected error parsing %s: %s", path, exc)
+        logger.warning(
+            "Unexpected error parsing %s: %s", escape_controls(str(path)), escape_controls(str(exc))
+        )
         return ParsedConfigFile(
             path=path,
             status=ParseStatus.PARSE_FAILED,
@@ -218,7 +245,7 @@ def _flatten_yaml_text(text: str) -> tuple[ConfigEntry, ...]:
     for document in yaml.compose_all(text, Loader=yaml.SafeLoader):
         if document is not None:
             entries.extend(_flatten_yaml_node(document, prefix=""))
-    return tuple(entries)
+    return _validate_entries(tuple(entries))
 
 
 def _flatten_yaml_node(node: yaml.Node, prefix: str) -> list[ConfigEntry]:

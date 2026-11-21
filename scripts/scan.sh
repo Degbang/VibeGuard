@@ -51,6 +51,6 @@ else
   CONTAINER_TARGET="/scan-target/$(basename "$RESOLVED_TARGET")"
 fi
 
-docker run --rm \
+docker run --rm --init \
   -v "$MOUNT_SOURCE":/scan-target:ro \
   "$IMAGE_NAME" "$CONTAINER_TARGET" "$@"

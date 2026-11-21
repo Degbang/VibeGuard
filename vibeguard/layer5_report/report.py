@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from vibeguard._display import literal_text
 from vibeguard.layer3_scoring import ScoredFinding
 from vibeguard.layer4_ml import RiskModel
 from vibeguard.layer5_report.explainer import ProjectRiskExplanation, explain_project_risk
@@ -70,7 +71,7 @@ def render_console_report(
     target_console = console or Console()
     _render_prediction_summary(report, target_console)
     _render_shap_contributions(report.explanation, target_console, max_contributions)
-    _render_plain_summary(report.explanation, target_console, max_summary_features)
+    _render_plain_summary(report, target_console, max_summary_features)
     _render_remediation(report.remediation, target_console)
 
 
@@ -81,7 +82,7 @@ def _render_prediction_summary(report: ProjectRiskReport, console: Console) -> N
     table.add_column("Confidence")
     table.add_column("SHAP Baseline")
     table.add_row(
-        str(report.scan_path),
+        literal_text(str(report.scan_path)),
         report.explanation.prediction.label.value,
         f"{report.explanation.prediction.confidence:.3f}",
         f"{report.explanation.baseline_probability:.3f}",
@@ -118,11 +119,18 @@ def _render_shap_contributions(
 
 
 def _render_plain_summary(
-    explanation: ProjectRiskExplanation,
+    report: ProjectRiskReport,
     console: Console,
     max_features: int,
 ) -> None:
-    summary = build_plain_summary(explanation, max_features=max_features)
+    summary = build_plain_summary(report.explanation, max_features=max_features)
+    if report.remediation:
+        names = {f.feature.cwe_id: f.feature.cwe_name for f in report.scored_findings}
+        categories = ", ".join(
+            f"{item.cwe_id} ({names[item.cwe_id].replace('_', ' ')})" for item in report.remediation
+        )
+        summary += f" Detected candidate categories: {categories}."
+    summary += " Model confidence is not the probability that the application is secure."
     console.print(Panel(summary, title="VibeGuard Layer 5 - Plain-Language Summary"))
 
 

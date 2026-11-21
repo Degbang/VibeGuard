@@ -53,7 +53,7 @@ To build and run the image manually instead of via the wrapper script:
 
 ```bash
 docker build -t vibeguard .
-docker run --rm -v /absolute/path/to/project:/scan-target:ro vibeguard /scan-target
+docker run --rm --init -v /absolute/path/to/project:/scan-target:ro vibeguard /scan-target
 ```
 
 ## Run from a local Python install
@@ -69,6 +69,10 @@ file. The report includes parsing outcomes, scored CWE findings with file/line
 references, the Random Forest prediction, SHAP feature contributions, a
 plain-language summary, and fixed advice on how to fix each CWE category found
 (ordered by the highest Layer 3 score, so the most severe category is first).
+If any input cannot be analysed, the report retains available findings and states
+that assessment is incomplete; no project-level prediction is issued. Model
+confidence is not the probability that the application is secure.
+
 Exit code `0` means all discovered files parsed successfully with no rejected
 paths or findings. Exit code `1` indicates findings or a scan failure; inspect
 the report for the reason.
@@ -105,3 +109,40 @@ Scanning and model evaluation run locally. Target Java source is parsed, never
 executed. Findings are heuristic candidates; the implementation log documents
 coverage limits and the distinction between controlled-dataset results and
 real-world generalization.
+
+The v2.2 precision pass resolves HTTP-client ancestors using package names and
+explicit imports, preserving same-named server contracts and nested endpoints.
+CWE-20 excludes known library/container bodies from its missing-Bean-Validation
+check only with the required type evidence; unknown or locally shadowed types
+remain candidates. Potentially inherited member types and contracts shared with
+concrete implementations are treated conservatively. This rule does not establish
+that JSON schemas, collection
+elements or business rules are validated. The classifier and labelled dataset
+remain unchanged. Versioned evidence is recorded in `IMPLEMENTATION_LOG.md`.
+
+## Supplementary evaluation and dependency auditing
+
+The primary evaluation retains seed 42. The supplementary seed sweep reports
+all seeds (0–19 and 42) without selecting a replacement or altering the contract:
+
+```bash
+.venv/bin/python -m evaluation.sensitivity --output /tmp/vibeguard-sensitivity.json
+```
+
+Human comparison output includes the always-medium comparator and per-rater
+quadratic weighted Cohen kappa. It remains exploratory: the model was trained on
+these projects, raters evaluated descriptions, and split medians allow either
+adjacent level to count as an exact match. These statistics are not accuracy on
+unseen projects or a significance test.
+
+CI runs tests once with coverage, then audits requirements in a separate environment:
+
+```bash
+python3.10 -m venv /tmp/vibeguard-audit
+/tmp/vibeguard-audit/bin/pip install pip-audit==2.10.1
+/tmp/vibeguard-audit/bin/pip-audit -r requirements.txt
+```
+
+Safety is no longer a scanner dependency. Existing development environments may
+still contain its old transitive packages; a requirements audit resolves the declared
+installation and does not certify unrelated packages in an existing environment.

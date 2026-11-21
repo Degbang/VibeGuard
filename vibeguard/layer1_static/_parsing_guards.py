@@ -12,6 +12,8 @@ uniformly, and so the guarantees can't drift apart per file format.
 
 from __future__ import annotations
 
+import os
+import stat
 import threading
 from collections.abc import Callable
 from enum import Enum
@@ -73,13 +75,22 @@ def read_text_within_limit(path: Path, max_bytes: int) -> str:
             ``max_bytes``, or can't be read as UTF-8 text.
     """
     try:
-        size = path.stat().st_size
-    except OSError as exc:
-        raise ParsingGuardError(str(exc)) from exc
-    if size > max_bytes:
-        raise ParsingGuardError(f"{size} bytes exceeds max_bytes={max_bytes}", too_large=True)
-    try:
-        return path.read_text(encoding="utf-8-sig", errors="strict")
+        # Nonblocking open prevents a FIFO swap from hanging before fstat.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ParsingGuardError("input is not a regular file")
+            if metadata.st_size > max_bytes:
+                raise ParsingGuardError("input exceeds max_bytes", too_large=True)
+            content = stream.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise ParsingGuardError("input exceeds max_bytes", too_large=True)
+            return (
+                content.decode("utf-8-sig", errors="strict")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+            )
     except (OSError, UnicodeDecodeError) as exc:
         raise ParsingGuardError(str(exc)) from exc
 

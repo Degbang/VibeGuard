@@ -76,6 +76,7 @@ from vibeguard.layer1_static.rules._interface_annotations import (
     InterfaceHierarchy,
     InterfaceMethodAnnotations,
     build_implementors_index,
+    http_client_types_in_file,
     interface_annotations_for_method,
     nearest_enclosing_type,
     resolve_effective_annotations,
@@ -196,6 +197,7 @@ def detect_in_java(
             empty, so a single-file call sees only the pre-existing
             direct-annotation check below.
     """
+    http_client_type_names = http_client_types_in_file(parsed_file, http_client_type_names)
     if parsed_file.tree_sitter is not None:
         return _detect_in_tree_sitter_java(
             parsed_file, interface_annotations, interface_hierarchy, http_client_type_names
@@ -268,7 +270,12 @@ def _check_tree_sitter_method(
     enclosing_type_name = (
         ts_declaration_name(source, enclosing_type) if enclosing_type is not None else None
     )
-    if enclosing_type_name is not None and enclosing_type_name in http_client_type_names:
+    if (
+        enclosing_type is not None
+        and enclosing_type.parent is not None
+        and enclosing_type.parent.type == "program"
+        and enclosing_type_name in http_client_type_names
+    ):
         return None
     implemented_interfaces = (
         interfaces_by_type_name.get(enclosing_type_name, ()) if enclosing_type_name else ()
@@ -319,7 +326,13 @@ def _check_method(
     """Build a Finding if this method is an unprotected endpoint."""
     own_method_annotations = tuple(a.name for a in method.annotations)
     enclosing_type = nearest_enclosing_type(path)
-    if enclosing_type is not None and enclosing_type.name in http_client_type_names:
+    if (
+        enclosing_type is not None
+        and path
+        and isinstance(path[0], javalang.tree.CompilationUnit)
+        and enclosing_type in path[0].types
+        and enclosing_type.name in http_client_type_names
+    ):
         return None
     implemented_interfaces = (
         interfaces_by_type_name.get(enclosing_type.name, ()) if enclosing_type is not None else ()

@@ -11,7 +11,7 @@
 #
 # Scan any local project (read-only mount - the scanner never needs write
 # access to the project it's scanning):
-#   docker run --rm -v /absolute/path/to/project:/scan-target:ro vibeguard /scan-target
+#   docker run --rm --init -v /absolute/path/to/project:/scan-target:ro vibeguard /scan-target
 #
 # Or use scripts/scan.sh, which wraps this exact command.
 
@@ -30,5 +30,10 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
+
+RUN groupadd --gid 10001 vibeguard \
+    && useradd --uid 10001 --gid vibeguard --create-home vibeguard
+USER 10001:10001
+ENV PYTHONDONTWRITEBYTECODE=1
 
 ENTRYPOINT ["python", "main.py"]

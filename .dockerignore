@@ -14,3 +14,6 @@ __pycache__/
 .claude/
 .github/
 data/sample_apps/**/target/
+evaluation_artifacts/
+*.docx
+*.pdf

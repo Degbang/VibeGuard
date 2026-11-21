@@ -203,7 +203,10 @@ _MAP_PUT_METHOD = "put"
 _SYSTEM_SET_PROPERTY_METHOD = "setProperty"
 _SPRING_VALUE_ANNOTATION = "value"
 _LITERAL_PASSTHROUGH_METHODS = frozenset({"toCharArray"})
-_SPRING_PROPERTY_DEFAULT_PATTERN = re.compile(r"^\$\{(?P<key>[^:}]+):(?P<default>[^}]*)\}$")
+_SPRING_PROPERTY_DEFAULT_PATTERN = re.compile(
+    r"^(?P<prefix>(?:\$\{[^:{}]+:)+)(?P<default>[^{}]*)(?P<closing>\}+)$",
+    re.DOTALL,
+)
 
 
 def detect_in_java(parsed_file: ParsedFile) -> tuple[Finding, ...]:
@@ -700,7 +703,10 @@ def _spring_property_default(value: str | None) -> tuple[str, str] | None:
     match = _SPRING_PROPERTY_DEFAULT_PATTERN.match(value.strip())
     if match is None:
         return None
-    return match.group("key"), match.group("default")
+    prefix = match.group("prefix")
+    if prefix.count("${") != len(match.group("closing")):
+        return None
+    return prefix[2 : prefix.index(":")], match.group("default")
 
 
 def _javalang_type_name(type_node: object) -> str | None:
@@ -821,12 +827,18 @@ def detect_in_config(parsed_config: ParsedConfigFile) -> tuple[Finding, ...]:
             file_path=parsed_config.path,
             line=entry.line,
             identifier=entry.key,
-            redacted_value=_redact(entry.value),
+            redacted_value=_redact(_config_literal(entry.value)),
             message=f"Hardcoded credential-like value assigned to '{entry.key}'",
         )
         for entry in parsed_config.entries
-        if _is_credential_name(entry.key) and not _is_safe_value(entry.value)
+        if _is_credential_name(entry.key) and not _is_safe_value(_config_literal(entry.value))
     )
+
+
+def _config_literal(value: str) -> str:
+    """Inspect a property fallback as a literal, retaining external-only references."""
+    default = _spring_property_default(value)
+    return default[1] if default is not None else value
 
 
 def _is_credential_name(name: str) -> bool:
@@ -953,4 +965,6 @@ def _redact(value: str) -> str:
     value = value.strip()
     if len(value) <= 2:
         return "*" * len(value)
-    return f"{value[0]}{'*' * (len(value) - 2)}{value[-1]}"
+    first = value[0] if value[0].isprintable() else "*"
+    last = value[-1] if value[-1].isprintable() else "*"
+    return f"{first}{'*' * (len(value) - 2)}{last}"

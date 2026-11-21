@@ -44,6 +44,11 @@ direction ``cwe_284.py`` uses for endpoint recognition), but an
 interface-inherited ``@Valid``/``@Validated`` never silently suppresses a
 finding - it adds an explicit caveat instead, the same caveat-not-suppress
 discipline ``cwe_284.py`` applies to inherited authorization annotations.
+
+Known library/container bodies are outside this missing-bean-cascade check.
+New exclusions require a qualified name or an explicit type import; local type
+and type-parameter shadows retain the candidate. Exclusion does not establish
+that schema, element or business-rule validation is present.
 """
 
 from __future__ import annotations
@@ -75,6 +80,7 @@ from vibeguard.layer1_static._tree_sitter_java import (
     walk_with_ancestors as ts_walk_with_ancestors,
 )
 from vibeguard.layer1_static.ast_parser import ParsedFile
+from vibeguard.layer1_static.ast_parser import _type_name as java_type_name
 from vibeguard.layer1_static.rules._endpoint_annotations import (
     has_endpoint_annotation,
     simple_name,
@@ -88,6 +94,8 @@ from vibeguard.layer1_static.rules._interface_annotations import (
     InterfaceHierarchy,
     InterfaceMethodAnnotations,
     InterfaceParameterAnnotations,
+    explicit_type_imports,
+    http_client_types_in_file,
     interface_annotations_for_parameter,
     nearest_enclosing_type,
     resolve_effective_annotations,
@@ -133,6 +141,87 @@ _NOT_VALIDATABLE_TYPES = frozenset(
 )
 
 
+# These known library/container bodies are outside this missing-bean-cascade
+# rule. Suppression does not establish that schema/element validation is safe.
+_NON_BEAN_QUALIFIED_TYPES = frozenset(
+    {
+        f"java.lang.{name}"
+        for name in ("String", "Object", "Integer", "Long", "Boolean", "Double", "Float")
+    }
+    | {
+        "java.util.Map",
+        "java.util.List",
+        "java.util.Set",
+        "org.springframework.util.MultiValueMap",
+        "com.fasterxml.jackson.databind.node.ObjectNode",
+        "com.github.fge.jsonpatch.JsonPatch",
+    }
+)
+
+
+def _declared_type_names(parsed_file: ParsedFile) -> set[str]:
+    """Conservatively retain candidates when local types/type parameters shadow imports."""
+    if parsed_file.tree is not None:
+        return {
+            node.name
+            for _, node in parsed_file.tree
+            if isinstance(node, javalang.tree.TypeDeclaration | javalang.tree.TypeParameter)
+        }
+    parsed = parsed_file.tree_sitter
+    if parsed is None:
+        return set()
+    names: set[str] = set()
+    for _, node in ts_walk_with_ancestors(parsed.tree.root_node):
+        if node.type in {
+            "class_declaration",
+            "interface_declaration",
+            "record_declaration",
+            "enum_declaration",
+            "annotation_type_declaration",
+        }:
+            names.add(ts_declaration_name(parsed.source, node))
+        elif node.type == "type_parameter":
+            names.update(
+                ts_type_name(parsed.source, child)
+                for child in node.named_children
+                if child.type in {"type_identifier", "identifier"}
+            )
+    return names
+
+
+def _has_inherited_member_types(parsed_file: ParsedFile) -> bool:
+    """An unresolved superclass/interface can supply a member type shadowing an import."""
+    if parsed_file.tree is not None:
+        return any(
+            bool(getattr(node, "extends", None) or getattr(node, "implements", None))
+            for _, node in parsed_file.tree
+            if isinstance(node, javalang.tree.TypeDeclaration)
+        )
+    parsed = parsed_file.tree_sitter
+    return parsed is not None and any(
+        node.type in {"superclass", "super_interfaces", "extends_interfaces"}
+        for _, node in ts_walk_with_ancestors(parsed.tree.root_node)
+    )
+
+
+def _non_bean_body_types(parsed_file: ParsedFile) -> frozenset[str]:
+    """Resolve narrow exclusions without guessing unknown or wildcard-imported types."""
+    declared = _declared_type_names(parsed_file)
+    result = set(_NOT_VALIDATABLE_TYPES) - declared
+    if _has_inherited_member_types(parsed_file):
+        return frozenset(result)
+    known = {name for name in _NON_BEAN_QUALIFIED_TYPES if name.split(".")[0] not in declared}
+    result.update(known)
+    imports = explicit_type_imports(parsed_file)
+    for imported in imports:
+        name = simple_name(imported)
+        if imported in known and name not in declared:
+            matches = {item for item in imports if simple_name(item) == name}
+            if len(matches) == 1:
+                result.add(name)
+    return frozenset(result)
+
+
 def detect_in_java(
     parsed_file: ParsedFile,
     interface_annotations: InterfaceMethodAnnotations = EMPTY_INTERFACE_INDEX,
@@ -175,6 +264,7 @@ def detect_in_java(
             REST-client one. Defaults to empty, so a single-file call
             sees exactly the pre-existing behavior.
     """
+    http_client_type_names = http_client_types_in_file(parsed_file, http_client_type_names)
     if parsed_file.tree_sitter is not None:
         return _detect_in_tree_sitter_java(
             parsed_file,
@@ -187,10 +277,15 @@ def detect_in_java(
         return ()
 
     interfaces_by_type_name = top_level_interfaces_by_type_name(parsed_file, interface_hierarchy)
+    non_bean_types = _non_bean_body_types(parsed_file)
     findings = []
     for path, method in parsed_file.tree.filter(javalang.tree.MethodDeclaration):
         enclosing_type = nearest_enclosing_type(path)
-        if enclosing_type is not None and enclosing_type.name in http_client_type_names:
+        if (
+            enclosing_type is not None
+            and enclosing_type in parsed_file.tree.types
+            and enclosing_type.name in http_client_type_names
+        ):
             continue
         implemented_interfaces = (
             interfaces_by_type_name.get(enclosing_type.name, ())
@@ -211,6 +306,7 @@ def detect_in_java(
                 index,
                 implemented_interfaces,
                 interface_parameter_annotations,
+                non_bean_types,
             )
             if finding is not None:
                 findings.append(finding)
@@ -229,6 +325,7 @@ def _detect_in_tree_sitter_java(
     if parsed is None:
         return ()
     interfaces_by_type_name = top_level_interfaces_by_type_name(parsed_file, interface_hierarchy)
+    non_bean_types = _non_bean_body_types(parsed_file)
     findings: list[Finding] = []
     for ancestors, method in ts_walk_with_ancestors(parsed.tree.root_node):
         if method.type != "method_declaration":
@@ -240,7 +337,12 @@ def _detect_in_tree_sitter_java(
             if enclosing_type is not None
             else None
         )
-        if enclosing_type_name is not None and enclosing_type_name in http_client_type_names:
+        if (
+            enclosing_type is not None
+            and enclosing_type.parent is not None
+            and enclosing_type.parent.type == "program"
+            and enclosing_type_name in http_client_type_names
+        ):
             continue
         implemented_interfaces = (
             interfaces_by_type_name.get(enclosing_type_name, ()) if enclosing_type_name else ()
@@ -267,6 +369,7 @@ def _detect_in_tree_sitter_java(
                 index,
                 implemented_interfaces,
                 interface_parameter_annotations,
+                non_bean_types,
             )
             if finding is not None:
                 findings.append(finding)
@@ -282,6 +385,7 @@ def _check_tree_sitter_parameter(
     parameter_index: int,
     implemented_interfaces: tuple[str, ...],
     interface_parameter_annotations: InterfaceParameterAnnotations,
+    non_bean_types: frozenset[str],
 ) -> Finding | None:
     own_param_annotations = ts_annotation_names(source, parameter)
     interface_param_annotations = interface_annotations_for_parameter(
@@ -292,7 +396,9 @@ def _check_tree_sitter_parameter(
     ):
         return None
     type_name = ts_type_name(source, ts_child_by_field(parameter, "type"))
-    if type_name in _NOT_VALIDATABLE_TYPES:
+    if not type_name.endswith("]"):
+        type_name = type_name.split("<", 1)[0].strip()
+    if type_name in non_bean_types:
         return None
     param_name = ts_declaration_name(source, parameter)
     if _has_annotation(own_param_annotations, *_VALIDATION_ANNOTATIONS):
@@ -320,6 +426,7 @@ def _check_parameter(
     parameter_index: int,
     implemented_interfaces: tuple[str, ...],
     interface_parameter_annotations: InterfaceParameterAnnotations,
+    non_bean_types: frozenset[str],
 ) -> Finding | None:
     """Build a Finding if this is an unvalidated @RequestBody parameter."""
     own_param_annotations = tuple(a.name for a in parameter.annotations)
@@ -330,8 +437,8 @@ def _check_parameter(
         interface_param_annotations, _REQUEST_BODY_ANNOTATION
     ):
         return None
-    type_name = getattr(parameter.type, "name", None)
-    if type_name in _NOT_VALIDATABLE_TYPES:
+    type_name = java_type_name(parameter.type)
+    if type_name in non_bean_types:
         return None
     if _has_annotation(own_param_annotations, *_VALIDATION_ANNOTATIONS):
         return None

@@ -40,6 +40,7 @@ import json
 import os
 import statistics
 import sys
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -314,11 +315,15 @@ def collect_vibeguard_signals(
         project_path = (_REPO_ROOT / relative_path).resolve()
         project_id = project_path.name
         scan_result = scan_directory(project_path)
+        if not scan_result.complete:
+            raise ValueError(f"Cannot compare incomplete scan: {project_id}")
         findings = _run_all_rules(scan_result)
         scored_findings = score_features(extract_features(findings))
         report = build_project_risk_report(project_path, model, scored_findings)
         max_severity = (
-            max(scored.severity.value for scored in scored_findings) if scored_findings else None
+            max(scored_findings, key=lambda scored: scored.score).severity.value
+            if scored_findings
+            else None
         )
         signals_by_case[case_id] = VibeGuardSignals(
             ground_truth_label=ground_truth_by_project[project_id],
@@ -517,6 +522,55 @@ def render_console_report(
         str(inter_rater.max_spread),
     )
     target_console.print(rater_table)
+    target_console.print("Exploratory comparison: these cases are in the model training dataset.")
+    target_console.print(
+        f"Quadratic weighted kappa by rater (Layer 4): {_kappa_by_rater(comparisons)}"
+    )
+    constant_kappa = _kappa_by_rater(comparisons, constant=True)
+    target_console.print(f"Quadratic weighted kappa by rater (always medium): {constant_kappa}")
+
+
+def quadratic_weighted_kappa(pairs: tuple[tuple[int, int], ...]) -> float | None:
+    """Compute ordinal Cohen agreement; return None for zero expected disagreement.
+
+    Levels are 0..3. Squared-distance weights preserve their ordinal spacing.
+    This descriptive statistic is not a significance test or an accuracy measure.
+    """
+    if not pairs:
+        return None
+    if any(a not in range(4) or b not in range(4) for a, b in pairs):
+        raise ValueError("risk ordinals must be in 0..3")
+    left = Counter(a for a, _ in pairs)
+    right = Counter(b for _, b in pairs)
+    observed = sum((a - b) ** 2 for a, b in pairs) / len(pairs)
+    expected = (
+        sum(
+            count_a * count_b * (a - b) ** 2
+            for a, count_a in left.items()
+            for b, count_b in right.items()
+        )
+        / len(pairs) ** 2
+    )
+    return 1 - observed / expected if expected else None
+
+
+def _kappa_by_rater(
+    comparisons: tuple[CaseComparison, ...], *, constant: bool = False
+) -> tuple[float | None, ...]:
+    """Compare predictions to each rater separately, avoiding split-median rounding."""
+    rater_count = summarize_inter_rater_agreement(comparisons).rater_count
+    return tuple(
+        quadratic_weighted_kappa(
+            tuple(
+                (
+                    1 if constant else _ORDINAL_BY_LABEL[c.signals.layer4_predicted_label.lower()],
+                    _ORDINAL_BY_LABEL[c.human_ratings[index].lower()],
+                )
+                for c in comparisons
+            )
+        )
+        for index in range(rater_count)
+    )
 
 
 def build_json_report(
@@ -526,6 +580,11 @@ def build_json_report(
 ) -> dict[str, object]:
     """Convert the comparison and summaries into a JSON-serializable mapping."""
     return {
+        "comparison_scope": "exploratory; model trained on dataset containing these cases",
+        "quadratic_weighted_kappa_by_rater": {
+            "layer4": _kappa_by_rater(comparisons),
+            "always_medium": _kappa_by_rater(comparisons, constant=True),
+        },
         "cases": [
             {
                 "case_id": comparison.case_id,
@@ -592,6 +651,11 @@ def main(argv: list[str] | None = None) -> int:
                 comparisons,
                 signal_name="Layer 3 max rule severity",
                 signal_selector=lambda c: c.signals.layer3_max_severity,
+            ),
+            summarize_agreement(
+                comparisons,
+                signal_name="Always medium (constant comparator)",
+                signal_selector=lambda _c: "medium",
             ),
         )
         inter_rater = summarize_inter_rater_agreement(comparisons)

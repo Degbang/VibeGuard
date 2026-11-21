@@ -16,7 +16,7 @@ import json
 import os
 import sys
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
@@ -25,6 +25,7 @@ import main as scan_cli
 import process_supervisor
 from evaluation import thesis_run
 from evaluation.evaluate import _DEFAULT_MODEL_CONTRACT, _module_invocation
+from vibeguard._display import escape_controls
 from vibeguard.layer1_static._parsing_guards import ParseStatus
 from vibeguard.layer1_static.ast_parser import (
     DEFAULT_MAX_FILE_BYTES,
@@ -33,7 +34,7 @@ from vibeguard.layer1_static.ast_parser import (
 )
 from vibeguard.layer1_static.config_parser import ParsedConfigFile
 from vibeguard.layer1_static.rules._finding import Finding
-from vibeguard.layer1_static.scanner import ScanResult, scan_directory
+from vibeguard.layer1_static.scanner import RejectedPath, ScanResult, scan_directory
 from vibeguard.layer3_scoring import ScoredFinding
 from vibeguard.layer4_ml import load_trusted_model_contract
 from vibeguard.layer5_report import ProjectRiskReport, build_project_risk_report
@@ -105,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         _write_run_summary_schema(run_dir / "thesis_summary.schema.json")
     except ValueError as exc:
-        print(f"Thesis orchestration failed: {exc}", file=sys.stderr)
+        print(escape_controls(f"Thesis orchestration failed: {exc}"), file=sys.stderr)
         return 1
     print(run_dir)
     return 0
@@ -643,7 +644,7 @@ def _execute_scan(
     else:
         raise ValueError(f"scan path is not a file or directory: {scan_path}")
 
-    if not result.java_files and not result.config_files:
+    if not result.java_files and not result.config_files and not result.rejected_paths:
         return ScanExecution(
             scan_path=scan_path,
             result=result,
@@ -654,8 +655,9 @@ def _execute_scan(
             error_message=f"No .java/config files found under {scan_path}",
         )
 
+    failures: list[RejectedPath] = []
     try:
-        findings = scan_cli._run_rules(result)
+        findings = scan_cli._run_rules(result, failures)
     except RecursionError:
         return ScanExecution(
             scan_path=scan_path,
@@ -679,6 +681,17 @@ def _execute_scan(
             error_message=f"Scoring failed: {exc}",
         )
 
+    if not result.complete or failures:
+        result = replace(result, rejected_paths=(*result.rejected_paths, *failures))
+        return ScanExecution(
+            scan_path=scan_path,
+            result=result,
+            findings=findings,
+            scored_findings=scored_findings,
+            final_report=None,
+            exit_code=1,
+            error_message="Assessment incomplete: project risk could not be assessed.",
+        )
     try:
         model = load_trusted_model_contract(model_contract.resolve())
         final_report = build_project_risk_report(scan_path, model, scored_findings)
@@ -711,8 +724,7 @@ def _execute_scan(
 
 def _render_scan_execution(execution: ScanExecution) -> None:
     if execution.error_message is not None:
-        print(execution.error_message, file=sys.stderr)
-        return
+        print(escape_controls(execution.error_message), file=sys.stderr)
     if execution.result.java_files:
         scan_cli._print_java_report(execution.result.java_files)
     if execution.result.config_files:

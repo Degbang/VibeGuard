@@ -328,7 +328,7 @@ def test_run_scan_fails_closed_when_a_file_nests_too_deeply_for_the_rules(
     scan_path.mkdir()
     (scan_path / "App.java").write_text("public class App {}\n")
 
-    def too_deep(_result: object) -> tuple[object, ...]:
+    def too_deep(_result: object, _failures: object) -> tuple[object, ...]:
         raise RecursionError("maximum recursion depth exceeded")
 
     monkeypatch.setattr(thesis_orchestrator.scan_cli, "_run_rules", too_deep)

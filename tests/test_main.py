@@ -300,7 +300,7 @@ def test_main_fails_closed_when_a_file_nests_too_deeply_for_the_rules(
     chained "+" terms exceeds javalang's recursive tree walk, and the raw
     RecursionError escaped as a traceback. It must be a controlled failure."""
 
-    def too_deep(_result: object) -> tuple[object, ...]:
+    def too_deep(_result: object, _failures: object) -> tuple[object, ...]:
         raise RecursionError("maximum recursion depth exceeded")
 
     monkeypatch.setattr(main, "_run_rules", too_deep)

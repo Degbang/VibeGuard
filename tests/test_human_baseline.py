@@ -93,6 +93,11 @@ def test_end_to_end_comparison_against_real_pipeline() -> None:
     assert case_04.signals.layer4_predicted_label == "critical"
     assert case_04.human_median_ordinal >= 2.0
 
+    # Numeric severity order, not string order: medium/high must not outrank critical.
+    for case_id in ("case_09", "case_14"):
+        case = next(c for c in comparisons if c.case_id == case_id)
+        assert case.signals.layer3_max_severity == "critical"
+
 
 def test_summarize_agreement_computes_exact_and_within_one_and_excludes_missing() -> None:
     # case_a: layer3_max_severity "low" (ordinal 0) exactly matches human
@@ -297,7 +302,12 @@ def test_main_writes_json_report_to_file(tmp_path: Path) -> None:
     assert exit_code == 0
     payload = json.loads(output_path.read_text(encoding="utf-8"))
     assert len(payload["cases"]) == 20
-    assert len(payload["agreement_summaries"]) == 3
+    assert len(payload["agreement_summaries"]) == 4
+    constant = payload["agreement_summaries"][-1]
+    assert constant["signal_name"] == "Always medium (constant comparator)"
+    assert constant["exact_match_count"] == 11
+    assert constant["mean_absolute_distance"] == pytest.approx(0.70)
+    assert payload["quadratic_weighted_kappa_by_rater"]["always_medium"] == [0.0] * 4
 
 
 def test_main_renders_console_report_by_default(
@@ -445,3 +455,24 @@ def test_run_all_rules_finds_a_sql_injection(tmp_path: Path) -> None:
     findings = human_baseline._run_all_rules(human_baseline.scan_directory(tmp_path))
 
     assert [f.cwe_id for f in findings] == ["CWE-89"]
+
+
+@pytest.mark.parametrize(
+    "pairs,expected",
+    [
+        (((0, 0), (1, 1), (2, 2), (3, 3)), 1.0),
+        (((1, 0), (1, 1), (1, 2), (1, 3)), 0.0),
+        (((0, 3), (3, 0)), -1.0),
+        (((1, 1), (1, 1)), None),
+        ((), None),
+    ],
+)
+def test_quadratic_kappa_known_cases(
+    pairs: tuple[tuple[int, int], ...], expected: float | None
+) -> None:
+    """Perfect agreement, chance agreement, reversal and degenerate panels."""
+    actual = human_baseline.quadratic_weighted_kappa(pairs)
+    if expected is None:
+        assert actual is None
+    else:
+        assert actual == pytest.approx(expected)
